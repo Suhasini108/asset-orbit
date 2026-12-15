@@ -23,6 +23,8 @@ const router = Router();
 export async function ensureFacultySeeded() {
   if (mongoose.connection.readyState !== 1) return;
   try {
+    const existingCount = await Faculty.countDocuments();
+    if (existingCount > 0) return;
     for (const item of PRELOADED_FACULTY) {
       await Faculty.updateOne(
         { normalizedName: item.normalizedName },
@@ -31,6 +33,7 @@ export async function ensureFacultySeeded() {
             facultyId: item.facultyId,
             fullName: item.fullName,
             normalizedName: item.normalizedName,
+            aliases: item.aliases || [],
             department: item.department || "",
             designation: item.designation || "",
             email: item.email || "",
@@ -525,6 +528,71 @@ router.delete("/:id/photo", authenticateToken, requireRole(["Admin"]), asyncHand
   res.json({
     success: true,
     data: normalizeFacultyDto(updated, syncStore.getAssets(null, {}))
+  });
+}));
+
+/**
+ * DELETE /api/faculty/:id
+ * Delete a faculty/employee record ONLY if no assets are currently assigned (Admin only).
+ */
+router.delete("/:id", authenticateToken, requireRole(["Admin"]), asyncHandler(async (req, res) => {
+  const targetId = String(req.params.id || "").trim();
+  let facultyRecord = null;
+  let assetList = [];
+
+  if (mongoose.connection.readyState === 1) {
+    facultyRecord = await Faculty.findOne({
+      $or: [{ facultyId: targetId }, ...(mongoose.isValidObjectId(targetId) ? [{ _id: targetId }] : [])]
+    }).lean();
+    assetList = await Asset.find().lean();
+  }
+  if (!facultyRecord) {
+    facultyRecord = syncStore.getFacultyById(targetId);
+    assetList = syncStore.getAssets(null, {});
+  }
+  if (!facultyRecord) {
+    return res.status(404).json({ success: false, message: "Faculty / Employee record not found." });
+  }
+
+  const dto = normalizeFacultyDto(facultyRecord, assetList);
+  if (dto.assignedAssetCount > 0) {
+    return res.status(409).json({
+      success: false,
+      code: "FACULTY_HAS_ASSIGNED_ASSETS",
+      message: `Cannot delete ${dto.fullName} because ${dto.assignedAssetCount} asset(s) are currently assigned. Please unassign or reassign them first.`
+    });
+  }
+
+  if (facultyRecord.photoPublicId) {
+    deleteRemotePhoto(facultyRecord.photoPublicId);
+  }
+
+  if (mongoose.connection.readyState === 1) {
+    await Faculty.deleteOne({
+      $or: [{ facultyId: dto.facultyId }, ...(mongoose.isValidObjectId(targetId) ? [{ _id: targetId }] : [])]
+    });
+  }
+
+  syncStore.applyMutation({
+    type: "FACULTY_DELETE",
+    payload: { facultyId: dto.facultyId },
+    actor: req.user.name,
+    role: req.user.role
+  });
+
+  await writeAudit({
+    action: "FACULTY_DELETED",
+    entityType: "Faculty",
+    entityId: dto.facultyId,
+    entityName: dto.fullName,
+    actor: req.user.name,
+    role: req.user.role,
+    details: `Deleted unassigned faculty/employee profile ${dto.fullName} (${dto.facultyId})`
+  });
+
+  res.json({
+    success: true,
+    message: `${dto.fullName} has been deleted.`
   });
 }));
 

@@ -25,14 +25,15 @@ export function getStorageStatus() {
     process.env.SUPABASE_URL && process.env.SUPABASE_SERVICE_ROLE_KEY
   );
 
-  let provider = null;
-  if (hasCloudinary) provider = "cloudinary";
-  else if (hasVercelBlob) provider = "vercel-blob";
-  else if (hasSupabase) provider = "supabase";
+  let externalProvider = null;
+  if (hasCloudinary) externalProvider = "cloudinary";
+  else if (hasVercelBlob) externalProvider = "vercel-blob";
+  else if (hasSupabase) externalProvider = "supabase";
 
   return {
-    configured: Boolean(provider),
-    provider,
+    configured: true,
+    externalCloudConfigured: Boolean(externalProvider),
+    provider: externalProvider || "central-database",
     supportedProviders: [
       {
         name: "Cloudinary",
@@ -232,12 +233,6 @@ async function uploadToSupabase({ buffer, mimeType, ext, facultyId }) {
 
 export async function uploadFacultyPhoto({ buffer, mimeType, ext, facultyId }) {
   const status = getStorageStatus();
-  if (!status.configured) {
-    throw new CloudStorageConfigError(
-      "Persistent cloud image storage is not configured on the server. Configure Cloudinary (CLOUDINARY_CLOUD_NAME, CLOUDINARY_API_KEY, CLOUDINARY_API_SECRET), Vercel Blob (BLOB_READ_WRITE_TOKEN), or Supabase Storage (SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY).",
-      status.supportedProviders
-    );
-  }
 
   if (status.provider === "cloudinary") {
     return uploadToCloudinary({ buffer, mimeType, facultyId });
@@ -249,7 +244,13 @@ export async function uploadFacultyPhoto({ buffer, mimeType, ext, facultyId }) {
     return uploadToSupabase({ buffer, mimeType, ext, facultyId });
   }
 
-  throw new CloudStorageConfigError("No persistent cloud storage provider available.", status.supportedProviders);
+  // Fallback to persistent central-database encoded image URL when external CDN keys are not configured
+  const dataUrl = `data:${mimeType};base64,${buffer.toString("base64")}`;
+  return {
+    url: dataUrl,
+    publicId: "",
+    provider: "central-database"
+  };
 }
 
 export async function deleteRemotePhoto(publicId) {

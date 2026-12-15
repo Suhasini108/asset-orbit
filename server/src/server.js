@@ -13,7 +13,7 @@ import vendorRoutes from "./routes/vendors.js";
 import featureRoutes from "./routes/features.js";
 import notificationRoutes from "./routes/notifications.js";
 import facultyRoutes, { ensureFacultySeeded } from "./routes/faculty.js";
-import roomRoutes from "./routes/rooms.js";
+import roomRoutes, { ensureRoomsSeeded } from "./routes/rooms.js";
 import { authenticateToken, requireRole } from "./middleware/auth.js";
 import { seedDemoData } from "./seedData.js";
 import syncStore from "./syncStore.js";
@@ -63,6 +63,7 @@ export async function connectToDatabase() {
       cachedDb = db;
       console.log("✓ MongoDB connected successfully");
       await ensureFacultySeeded().catch(() => {});
+      await ensureRoomsSeeded().catch(() => {});
       return cachedDb;
     })
     .catch((err) => {

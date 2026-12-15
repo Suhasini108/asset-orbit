@@ -4,6 +4,7 @@ import path from "path";
 import crypto from "crypto";
 import { INITIAL_ASSETS, INITIAL_SUBSCRIPTIONS } from "../../src/data/collegeSampleData.js";
 import { PRELOADED_FACULTY } from "./data/facultySeed.js";
+import { CANONICAL_ROOMS, resolveCanonicalRoomForAsset } from "./data/roomsSeed.js";
 
 const TMP_FILE = path.join(os.tmpdir(), "assetorbit_sync_state.json");
 
@@ -224,13 +225,18 @@ const DEFAULT_PRESET_EMPLOYEES = [
 
 class SyncStore {
   constructor() {
+    const initialAssets = JSON.parse(JSON.stringify(INITIAL_ASSETS)).map(a => {
+      const room = resolveCanonicalRoomForAsset(a);
+      return { ...a, labRoom: room.name, roomId: room.roomId };
+    });
     this.state = {
-      assets: JSON.parse(JSON.stringify(INITIAL_ASSETS)),
+      assets: initialAssets,
       subscriptions: JSON.parse(JSON.stringify(INITIAL_SUBSCRIPTIONS)),
       tickets: [],
       registeredEmployees: JSON.parse(JSON.stringify(DEFAULT_PRESET_EMPLOYEES)),
       faculty: JSON.parse(JSON.stringify(PRELOADED_FACULTY)),
-      rooms: [],
+      deletedFacultyIds: [],
+      rooms: JSON.parse(JSON.stringify(CANONICAL_ROOMS)),
       lastModified: Date.now(),
       version: 1
     };
@@ -275,7 +281,10 @@ class SyncStore {
         if (parsed && Array.isArray(parsed.assets)) {
           const existingIds = new Set(parsed.assets.map(a => a.id));
           const missing = INITIAL_ASSETS.filter(a => !existingIds.has(a.id));
-          const mergedAssets = [...parsed.assets, ...missing];
+          const mergedAssets = [...parsed.assets, ...missing].map(a => {
+            const room = resolveCanonicalRoomForAsset(a);
+            return { ...a, labRoom: room.name, roomId: room.roomId };
+          });
 
           const existingEmps = new Set((parsed.registeredEmployees || []).map(e => (e.email || "").toLowerCase()));
           const missingEmps = DEFAULT_PRESET_EMPLOYEES.filter(e => !existingEmps.has((e.email || "").toLowerCase()));
@@ -287,10 +296,22 @@ class SyncStore {
             return emp;
           });
 
+          const deletedFacSet = new Set(Array.isArray(parsed.deletedFacultyIds) ? parsed.deletedFacultyIds : []);
           const rawFaculty = Array.isArray(parsed.faculty) ? parsed.faculty : [];
           const existingFacNames = new Set(rawFaculty.map(f => (f.fullName || "").trim().replace(/\s+/g, " ").toLowerCase()));
-          const missingFac = PRELOADED_FACULTY.filter(f => !existingFacNames.has(f.normalizedName));
+          const missingFac = PRELOADED_FACULTY.filter(
+            f => !existingFacNames.has(f.normalizedName) && !deletedFacSet.has(f.facultyId)
+          );
           const mergedFaculty = this.dedupeFacultyList([...rawFaculty, ...missingFac]);
+
+          const savedRooms = Array.isArray(parsed.rooms) && parsed.rooms.length > 0
+            ? parsed.rooms.filter(r => r && r.name)
+            : CANONICAL_ROOMS;
+          const canonicalRoomNames = new Set(CANONICAL_ROOMS.map(r => r.normalizedName));
+          const customRooms = savedRooms.filter(
+            r => r.isCustom && !canonicalRoomNames.has((r.name || "").trim().toLowerCase())
+          );
+          const mergedRooms = [...JSON.parse(JSON.stringify(CANONICAL_ROOMS)), ...customRooms];
 
           this.state = {
             assets: mergedAssets,
@@ -298,11 +319,12 @@ class SyncStore {
             tickets: Array.isArray(parsed.tickets) ? parsed.tickets : this.state.tickets,
             registeredEmployees: mergedEmps,
             faculty: mergedFaculty,
-            rooms: Array.isArray(parsed.rooms) ? parsed.rooms : [],
+            deletedFacultyIds: Array.from(deletedFacSet),
+            rooms: mergedRooms,
             lastModified: parsed.lastModified || Date.now(),
             version: parsed.version || 1
           };
-          console.log(`[SyncStore] Loaded ${this.state.assets.length} assets & ${this.state.faculty.length} faculty from disk cache.`);
+          console.log(`[SyncStore] Loaded ${this.state.assets.length} assets, ${this.state.faculty.length} faculty, ${this.state.rooms.length} rooms from disk cache.`);
         }
       }
     } catch (e) {
@@ -540,7 +562,19 @@ class SyncStore {
       case "FACULTY_DELETE": {
         const targetId = String(payload.facultyId || payload.id || "");
         if (targetId) {
+          const removed = this.state.faculty.find(f => f.facultyId === targetId || f.id === targetId);
           this.state.faculty = this.state.faculty.filter(f => f.facultyId !== targetId && f.id !== targetId);
+          this.state.deletedFacultyIds = Array.from(new Set([...(this.state.deletedFacultyIds || []), targetId]));
+          if (removed) {
+            const removedEmail = (removed.email || "").toLowerCase();
+            const removedName = (removed.fullName || "").toLowerCase();
+            this.state.registeredEmployees = this.state.registeredEmployees.filter(
+              e =>
+                e.facultyId !== targetId &&
+                (!removedEmail || (e.email || "").toLowerCase() !== removedEmail) &&
+                (!removedName || (e.name || "").toLowerCase() !== removedName)
+            );
+          }
           this.touch();
         }
         break;
@@ -564,7 +598,8 @@ class SyncStore {
               building: (room.building || "").trim(),
               department: (room.department || "").trim(),
               capacity: room.capacity !== undefined && room.capacity !== "" ? Number(room.capacity) : null,
-              isActive: room.isActive !== false
+              isActive: room.isActive !== false,
+              isCustom: true
             }
           ];
           this.touch();
@@ -713,7 +748,7 @@ class SyncStore {
   getRoomsWithCounts() {
     const roomMap = new Map();
 
-    // 1. Add managed rooms created/stored in DB/store
+    // Only keep managed rooms (the 7 canonical rooms + any Admin-added custom rooms)
     for (const r of this.state.rooms || []) {
       const key = (r.name || "").trim().replace(/\s+/g, " ").toLowerCase();
       if (!key) continue;
@@ -724,30 +759,20 @@ class SyncStore {
       });
     }
 
-    // 2. Count assets dynamically per room (including rooms directly present on assets)
+    // Count assets dynamically per room from actual asset records
     for (const asset of this.state.assets || []) {
-      const rawRoom = (asset.labRoom || asset.roomName || asset.location || "").trim().replace(/\s+/g, " ");
-      if (!rawRoom) continue;
+      const rawRoom = (asset.labRoom || asset.roomName || "").trim().replace(/\s+/g, " ");
       const key = rawRoom.toLowerCase();
-      if (!roomMap.has(key)) {
-        roomMap.set(key, {
-          id: asset.roomId || `ROOM-AUTO-${Buffer.from(key).toString("hex").slice(0, 8).toUpperCase()}`,
-          roomId: asset.roomId || "",
-          name: rawRoom,
-          normalizedName: key,
-          building: "",
-          department: asset.subBranch || asset.department || "",
-          capacity: null,
-          isActive: true,
-          derivedFromAssets: true,
-          assetCount: 0
-        });
+      const byId = asset.roomId
+        ? Array.from(roomMap.values()).find(r => r.roomId === asset.roomId || r.id === asset.roomId)
+        : null;
+      const target = roomMap.get(key) || byId;
+      if (target) {
+        target.assetCount += 1;
       }
-      const entry = roomMap.get(key);
-      entry.assetCount += 1;
     }
 
-    return Array.from(roomMap.values()).sort((a, b) => a.name.localeCompare(b.name));
+    return Array.from(roomMap.values());
   }
 
   // --- ASSET HELPERS FOR REST ROUTES ---

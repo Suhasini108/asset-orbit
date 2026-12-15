@@ -6,17 +6,36 @@ import Asset from "../models/Asset.js";
 import { asyncHandler } from "../utils/asyncHandler.js";
 import { writeAudit } from "../utils/audit.js";
 import { authenticateToken, requireRole } from "../middleware/auth.js";
+import { CANONICAL_ROOMS } from "../data/roomsSeed.js";
 import syncStore from "../syncStore.js";
 
 const router = Router();
+
+export async function ensureRoomsSeeded() {
+  if (mongoose.connection.readyState !== 1) return;
+  try {
+    const count = await Room.countDocuments();
+    if (count > 0) return;
+    for (const item of CANONICAL_ROOMS) {
+      await Room.updateOne(
+        { normalizedName: item.normalizedName },
+        { $setOnInsert: item },
+        { upsert: true }
+      );
+    }
+  } catch (err) {
+    console.warn("[RoomsSeed] Notice during MongoDB room seed:", err.message);
+  }
+}
 
 /**
  * Build dynamic room summary with live asset counts from actual database records.
  */
 async function buildDynamicRoomList() {
   if (mongoose.connection.readyState === 1) {
+    await ensureRoomsSeeded();
     const [dbRooms, dbAssets] = await Promise.all([
-      Room.find().sort({ name: 1 }).lean(),
+      Room.find().sort({ roomId: 1, name: 1 }).lean(),
       Asset.find().lean()
     ]);
 
@@ -39,28 +58,19 @@ async function buildDynamicRoomList() {
     }
 
     for (const asset of dbAssets) {
-      const rawRoom = (asset.labRoom || asset.roomName || asset.location || "").trim().replace(/\s+/g, " ");
-      if (!rawRoom) continue;
+      const rawRoom = (asset.labRoom || asset.roomName || "").trim().replace(/\s+/g, " ");
       const key = rawRoom.toLowerCase();
-      if (!roomMap.has(key)) {
-        roomMap.set(key, {
-          id: asset.roomId || `ROOM-AUTO-${Buffer.from(key).toString("hex").slice(0, 8).toUpperCase()}`,
-          roomId: asset.roomId || "",
-          name: rawRoom,
-          normalizedName: key,
-          building: "",
-          department: asset.subBranch || asset.department || "",
-          capacity: null,
-          isActive: true,
-          derivedFromAssets: true,
-          assetCount: 0
-        });
+      const byId = asset.roomId
+        ? Array.from(roomMap.values()).find(r => r.roomId === asset.roomId || r.id === asset.roomId)
+        : null;
+      const target = roomMap.get(key) || byId;
+      if (target) {
+        target.assetCount += 1;
       }
-      roomMap.get(key).assetCount += 1;
     }
 
     return {
-      rooms: Array.from(roomMap.values()).sort((a, b) => a.name.localeCompare(b.name)),
+      rooms: Array.from(roomMap.values()),
       totalAssets: dbAssets.length
     };
   }

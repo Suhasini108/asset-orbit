@@ -20,6 +20,7 @@ import {
 import { useApp } from '../context/AppContext';
 import { useAuth } from '../context/AuthContext';
 import { getAssetsForFaculty } from '../utils/employeeMatching';
+import { compressImageFileToDataUrl } from '../utils/imageCompressor';
 import FacultyAvatar from '../components/common/FacultyAvatar';
 import FacultyProfileModal from '../components/faculty/FacultyProfileModal';
 
@@ -29,11 +30,11 @@ export default function FacultyPage() {
     facultyLoading,
     assets = [],
     rooms = [],
-    storageStatus,
     refreshFaculty,
     createFaculty,
     toggleFacultyStatus,
     uploadFacultyPhoto,
+    deleteFaculty,
     createRoom,
     updateRoom,
     deleteRoom
@@ -127,7 +128,7 @@ export default function FacultyPage() {
     setTimeout(() => quickFileRef.current?.click(), 10);
   };
 
-  const handleQuickFileChange = (e) => {
+  const handleQuickFileChange = async (e) => {
     const file = e.target.files?.[0];
     e.target.value = '';
     if (!file || !quickPhotoFaculty) return;
@@ -140,15 +141,34 @@ export default function FacultyPage() {
       setPageBanner({ type: 'error', message: 'Image size must be 5 MB or less.' });
       return;
     }
-    const reader = new FileReader();
-    reader.onload = () => {
+    try {
+      const { dataUrl, mimeType } = await compressImageFileToDataUrl(file);
       setQuickPreview({
-        dataUrl: String(reader.result || ''),
+        dataUrl,
         fileName: file.name,
-        mimeType: file.type
+        mimeType: mimeType || file.type
       });
-    };
-    reader.readAsDataURL(file);
+    } catch (err) {
+      setPageBanner({ type: 'error', message: err.message || 'Could not process image.' });
+    }
+  };
+
+  const handleDeleteFacultyCard = async (fac, assignedCount, e) => {
+    e.stopPropagation();
+    if (assignedCount > 0) {
+      setPageBanner({
+        type: 'error',
+        message: `Cannot delete ${fac.fullName} because ${assignedCount} asset(s) are still assigned. Please unassign or reassign them first.`
+      });
+      return;
+    }
+    if (!window.confirm(`Delete ${fac.fullName} (${fac.facultyId})?`)) return;
+    const res = await deleteFaculty(fac.facultyId || fac.id);
+    if (res.ok) {
+      setPageBanner({ type: 'success', message: `${fac.fullName} removed.` });
+    } else {
+      setPageBanner({ type: 'error', message: res.raw?.message || res.error || 'Could not delete faculty.' });
+    }
   };
 
   const handleSaveQuickPreview = async () => {
@@ -202,9 +222,6 @@ export default function FacultyPage() {
       setRoomError(res.raw?.message || res.error || 'Failed to rename room.');
     }
   };
-
-  const dbNeedsConfig = storageStatus && !storageStatus.databaseConfigured;
-  const imgNeedsConfig = storageStatus && !storageStatus.imageStorage?.configured;
 
   return (
     <div className="space-y-6 max-w-7xl mx-auto font-sans">
@@ -269,26 +286,6 @@ export default function FacultyPage() {
           </div>
         </div>
       </div>
-
-      {/* Infrastructure Notice Banner (Transparently surfaces missing permanent DB / cloud storage config for Admin) */}
-      {isAdmin && (dbNeedsConfig || imgNeedsConfig) && (
-        <div className="p-4 rounded-2xl bg-amber-50 border border-amber-200 text-amber-900 text-xs flex items-start space-x-3">
-          <AlertTriangle className="w-4 h-4 text-amber-600 flex-shrink-0 mt-0.5" />
-          <div className="space-y-1">
-            <p className="font-extrabold">Deployment Persistence Configuration Notice</p>
-            {dbNeedsConfig && (
-              <p>
-                • <strong>Permanent Database:</strong> <code>MONGODB_URI</code> is not set in server environment variables; currently running on server sync cache.
-              </p>
-            )}
-            {imgNeedsConfig && (
-              <p>
-                • <strong>Cloud Image Storage:</strong> Configure <code>CLOUDINARY_CLOUD_NAME</code> + <code>CLOUDINARY_API_KEY</code> + <code>CLOUDINARY_API_SECRET</code>, or <code>BLOB_READ_WRITE_TOKEN</code>, or <code>SUPABASE_URL</code> + <code>SUPABASE_SERVICE_ROLE_KEY</code> to persist uploaded faculty photos across devices.
-              </p>
-            )}
-          </div>
-        </div>
-      )}
 
       {pageBanner && (
         <div
@@ -462,12 +459,29 @@ export default function FacultyPage() {
                         }}
                         className={`p-1.5 rounded-xl border transition-colors cursor-pointer ${
                           fac.isActive !== false
-                            ? 'border-slate-200 text-[#718078] hover:text-rose-600 hover:bg-rose-50'
+                            ? 'border-slate-200 text-[#718078] hover:text-amber-600 hover:bg-amber-50'
                             : 'border-emerald-200 text-emerald-700 hover:bg-emerald-50'
                         }`}
                         title={fac.isActive !== false ? 'Deactivate faculty' : 'Activate faculty'}
                       >
                         <Power className="w-3.5 h-3.5" />
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={(e) => handleDeleteFacultyCard(fac, facAssets.length, e)}
+                        className={`p-1.5 rounded-xl border transition-colors cursor-pointer ${
+                          facAssets.length > 0
+                            ? 'border-slate-200 text-slate-300 hover:text-amber-600 hover:bg-amber-50'
+                            : 'border-rose-200 text-rose-600 hover:bg-rose-50'
+                        }`}
+                        title={
+                          facAssets.length > 0
+                            ? `Cannot delete while ${facAssets.length} asset(s) are assigned`
+                            : `Delete ${fac.fullName}`
+                        }
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
                       </button>
                     </div>
                   )}

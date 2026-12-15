@@ -17,6 +17,7 @@ import {
 import { useApp } from '../../context/AppContext';
 import { useAuth } from '../../context/AuthContext';
 import { getAssetsForFaculty } from '../../utils/employeeMatching';
+import { compressImageFileToDataUrl } from '../../utils/imageCompressor';
 import FacultyAvatar from '../common/FacultyAvatar';
 
 const ALLOWED_TYPES = ['image/jpeg', 'image/jpg', 'image/png', 'image/webp'];
@@ -28,7 +29,8 @@ export default function FacultyProfileModal({ isOpen, onClose, faculty: initialF
     assets = [],
     updateFaculty,
     uploadFacultyPhoto,
-    removeFacultyPhoto
+    removeFacultyPhoto,
+    deleteFaculty
   } = useApp();
   const { currentUser } = useAuth();
   const isAdmin = currentUser?.role === 'Admin';
@@ -75,7 +77,9 @@ export default function FacultyProfileModal({ isOpen, onClose, faculty: initialF
 
   const assignedAssets = getAssetsForFaculty(assets, currentFaculty);
 
-  const handleFileSelect = (e) => {
+  const [deletingFaculty, setDeletingFaculty] = useState(false);
+
+  const handleFileSelect = async (e) => {
     setFeedback(null);
     const file = e.target.files?.[0];
     if (!file) return;
@@ -96,15 +100,41 @@ export default function FacultyProfileModal({ isOpen, onClose, faculty: initialF
       return;
     }
 
-    const reader = new FileReader();
-    reader.onload = () => {
-      setPreviewDataUrl(String(reader.result || ''));
+    try {
+      const { dataUrl, mimeType } = await compressImageFileToDataUrl(file);
+      setPreviewDataUrl(dataUrl);
       setSelectedFileMeta({
         fileName: file.name,
-        mimeType: file.type
+        mimeType: mimeType || file.type
       });
-    };
-    reader.readAsDataURL(file);
+    } catch (err) {
+      setFeedback({ type: 'error', message: err.message || 'Could not process image.' });
+    }
+  };
+
+  const handleDeleteFaculty = async () => {
+    if (assignedAssets.length > 0) {
+      setFeedback({
+        type: 'error',
+        message: `Cannot delete ${currentFaculty.fullName} because ${assignedAssets.length} asset(s) are still assigned. Please unassign or reassign them first.`
+      });
+      return;
+    }
+    if (!window.confirm(`Delete ${currentFaculty.fullName} (${currentFaculty.facultyId}) permanently?`)) {
+      return;
+    }
+    setDeletingFaculty(true);
+    setFeedback(null);
+    const res = await deleteFaculty(currentFaculty.facultyId || currentFaculty.id);
+    setDeletingFaculty(false);
+    if (res.ok) {
+      onClose();
+    } else {
+      setFeedback({
+        type: 'error',
+        message: res.raw?.message || res.error || 'Could not delete faculty record.'
+      });
+    }
   };
 
   const handleSavePhoto = async () => {
@@ -325,14 +355,34 @@ export default function FacultyProfileModal({ isOpen, onClose, faculty: initialF
                 Faculty Details
               </span>
               {isAdmin && !editing && (
-                <button
-                  type="button"
-                  onClick={() => setEditing(true)}
-                  className="px-3 py-1 rounded-xl text-[11px] font-bold bg-[#E6EFE8] text-[#315F50] hover:bg-[#315F50] hover:text-white transition-colors flex items-center space-x-1 cursor-pointer"
-                >
-                  <Edit3 className="w-3 h-3" />
-                  <span>Edit Details</span>
-                </button>
+                <div className="flex items-center space-x-2">
+                  <button
+                    type="button"
+                    onClick={() => setEditing(true)}
+                    className="px-3 py-1 rounded-xl text-[11px] font-bold bg-[#E6EFE8] text-[#315F50] hover:bg-[#315F50] hover:text-white transition-colors flex items-center space-x-1 cursor-pointer"
+                  >
+                    <Edit3 className="w-3 h-3" />
+                    <span>Edit Details</span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={deletingFaculty}
+                    onClick={handleDeleteFaculty}
+                    title={
+                      assignedAssets.length > 0
+                        ? `Unassign ${assignedAssets.length} asset(s) before deleting`
+                        : `Delete ${currentFaculty.fullName}`
+                    }
+                    className={`px-3 py-1 rounded-xl text-[11px] font-bold transition-colors flex items-center space-x-1 cursor-pointer ${
+                      assignedAssets.length > 0
+                        ? 'bg-slate-100 text-slate-400 border border-slate-200'
+                        : 'bg-rose-50 text-rose-700 hover:bg-rose-600 hover:text-white border border-rose-200'
+                    }`}
+                  >
+                    <Trash2 className="w-3 h-3" />
+                    <span>{deletingFaculty ? 'Deleting...' : 'Delete'}</span>
+                  </button>
+                </div>
               )}
             </div>
 

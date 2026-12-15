@@ -17,8 +17,8 @@ import { api } from '../services/apiClient';
 const AppContext = createContext();
 
 export function AppProvider({ children }) {
-  // Refresh local cache for clean green theme, pristine ISE inventory & matched 90-day renewals
-  if (!localStorage.getItem('ao_green_theme_v15')) {
+  // Refresh local cache for clean green theme, pristine ISE inventory & 7 canonical rooms
+  if (!localStorage.getItem('ao_green_theme_v16')) {
     localStorage.removeItem('ao_categories');
     localStorage.removeItem('ao_assets');
     localStorage.removeItem('ao_subscriptions');
@@ -30,7 +30,7 @@ export function AppProvider({ children }) {
     localStorage.removeItem('ao_warranty_claims');
     localStorage.removeItem('ao_notifications');
     localStorage.removeItem('ao_software_catalogue');
-    localStorage.setItem('ao_green_theme_v15', 'true');
+    localStorage.setItem('ao_green_theme_v16', 'true');
   }
 
   // --- STATE WITH LOCALSTORAGE PERSISTENCE ---
@@ -389,6 +389,18 @@ export function AppProvider({ children }) {
     return res;
   };
 
+  const deleteFaculty = async (id) => {
+    const res = await api.delete(`/faculty/${encodeURIComponent(id)}`);
+    if (res.ok) {
+      setFaculty(prev => {
+        const next = prev.filter(f => f.facultyId !== id && f.id !== id);
+        broadcastSync('SYNC_FACULTY', next);
+        return next;
+      });
+    }
+    return res;
+  };
+
   const refreshRooms = async () => {
     const res = await api.get('/rooms');
     if (res.ok && Array.isArray(res.data)) {
@@ -424,10 +436,20 @@ export function AppProvider({ children }) {
     return res;
   };
 
-  // Dynamic rooms with real-time asset counts calculated directly from actual asset records
+  // Dynamic rooms with real-time asset counts calculated strictly against the managed rooms (7 canonical + any Admin-added)
   const rooms = useMemo(() => {
+    const fallbackRooms = [
+      { roomId: 'ROOM-01', name: 'Classroom Room 30 (Smart Board & Projector)' },
+      { roomId: 'ROOM-02', name: 'Classroom Room 31 (Projector)' },
+      { roomId: 'ROOM-03', name: 'Classroom Room 32 (Projector)' },
+      { roomId: 'ROOM-04', name: 'ISE Seminar Hall (Projector)' },
+      { roomId: 'ROOM-05', name: 'ISE Lab 1' },
+      { roomId: 'ROOM-06', name: 'ISE Lab 2' },
+      { roomId: 'ROOM-07', name: 'ISE Lab 3' }
+    ];
+    const sourceRooms = (managedRooms && managedRooms.length > 0) ? managedRooms : fallbackRooms;
     const roomMap = new Map();
-    for (const r of managedRooms || []) {
+    for (const r of sourceRooms) {
       const key = (r.name || '').trim().replace(/\s+/g, ' ').toLowerCase();
       if (!key) continue;
       roomMap.set(key, {
@@ -437,26 +459,17 @@ export function AppProvider({ children }) {
       });
     }
     for (const asset of assets || []) {
-      const rawRoom = (asset.labRoom || asset.roomName || asset.location || '').trim().replace(/\s+/g, ' ');
-      if (!rawRoom) continue;
+      const rawRoom = (asset.labRoom || asset.roomName || '').trim().replace(/\s+/g, ' ');
       const key = rawRoom.toLowerCase();
-      if (!roomMap.has(key)) {
-        roomMap.set(key, {
-          id: asset.roomId || `ROOM-${key.replace(/[^a-z0-9]+/g, '-').toUpperCase()}`,
-          roomId: asset.roomId || '',
-          name: rawRoom,
-          normalizedName: key,
-          building: '',
-          department: asset.subBranch || asset.department || '',
-          capacity: null,
-          isActive: true,
-          derivedFromAssets: true,
-          assetCount: 0
-        });
+      const byId = asset.roomId
+        ? Array.from(roomMap.values()).find(r => r.roomId === asset.roomId || r.id === asset.roomId)
+        : null;
+      const target = roomMap.get(key) || byId;
+      if (target) {
+        target.assetCount += 1;
       }
-      roomMap.get(key).assetCount += 1;
     }
-    return Array.from(roomMap.values()).sort((a, b) => a.name.localeCompare(b.name));
+    return Array.from(roomMap.values());
   }, [managedRooms, assets]);
 
   // Continuous background synchronization across all connected laptops
@@ -464,6 +477,7 @@ export function AppProvider({ children }) {
     // 1. Initial immediate sync on mount
     syncWithServer(true);
     refreshFaculty().catch(() => {});
+    refreshRooms().catch(() => {});
     refreshStorageStatus().catch(() => {});
 
     // 2. High-frequency polling every 2.5 seconds
@@ -1616,6 +1630,7 @@ export function AppProvider({ children }) {
       toggleFacultyStatus,
       uploadFacultyPhoto,
       removeFacultyPhoto,
+      deleteFaculty,
       rooms,
       managedRooms,
       refreshRooms,
