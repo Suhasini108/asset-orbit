@@ -1,11 +1,12 @@
 import React, { useState, useMemo, useEffect } from 'react';
-import { X, UserPlus, CheckCircle2, User, Building2, MapPin, Shield, Layers, Filter, Laptop, AlertCircle } from 'lucide-react';
+import { X, UserPlus, CheckCircle2, Shield, Laptop } from 'lucide-react';
 import { useApp } from '../../context/AppContext';
 import { useAuth } from '../../context/AuthContext';
 import { api } from '../../services/apiClient';
+import FacultySearchSelect from '../common/FacultySearchSelect';
 
 export default function AssignAssetModal({ isOpen, onClose, asset: initialAsset }) {
-  const { assets = [], updateAsset, addNotification } = useApp();
+  const { assets = [], faculty = [], rooms = [], updateAsset, addNotification } = useApp();
   const { registeredEmployees = [], registerEmployee, currentUser } = useAuth();
 
   const isAdmin = currentUser?.role === 'Admin';
@@ -28,167 +29,102 @@ export default function AssignAssetModal({ isOpen, onClose, asset: initialAsset 
     return assets.find(a => a.id === selectedAssetId) || initialAsset || assets[0] || null;
   }, [assets, selectedAssetId, initialAsset]);
 
-  // Available categories & sub-branches
-  const CATEGORIES = [
-    {
-      id: 'all',
-      name: 'All Categories',
-      subBranches: []
-    },
-    {
-      id: 'Engineering',
-      name: 'Engineering',
-      subBranches: ['CSE', 'ISE', 'AI&ML', 'ECE', 'EEE', 'Mechanical', 'Civil']
-    },
-    {
-      id: 'Operations & IT',
-      name: 'Operations & IT',
-      subBranches: ['IT Center', 'Campus Networking', 'Data Center', 'Audio Visual', 'Campus Security']
-    },
-    {
-      id: 'Administration',
-      name: 'Administration',
-      subBranches: ['Principal Office', 'Dean Academic', 'Registrar', 'Examination Cell', 'Accounts & Finance']
-    },
-    {
-      id: 'Basic Sciences',
-      name: 'Basic Sciences',
-      subBranches: ['Physics Lab', 'Chemistry Lab', 'Mathematics Research']
-    }
-  ];
-
-  // Auto-detect asset category & sub-branch
-  const initialCategory = targetAsset?.category || (targetAsset?.subBranch ? 'Engineering' : 'all');
-  const initialSubBranch = targetAsset?.subBranch || 'all';
-
-  const [selectedCategory, setSelectedCategory] = useState(initialCategory);
-  const [selectedSubBranch, setSelectedSubBranch] = useState(initialSubBranch);
-
-  // Update category/sub-branch filter when targetAsset changes
-  useEffect(() => {
-    if (targetAsset) {
-      if (targetAsset.category && targetAsset.category !== 'all') {
-        setSelectedCategory(targetAsset.category);
-      }
-      if (targetAsset.subBranch && targetAsset.subBranch !== 'all') {
-        setSelectedSubBranch(targetAsset.subBranch);
-      }
-    }
-  }, [targetAsset?.id]);
-
-  // Available sub-branches based on selected category
-  const availableSubBranches = useMemo(() => {
-    if (selectedCategory === 'all') {
-      const allSubs = [];
-      CATEGORIES.forEach(c => {
-        if (c.subBranches) allSubs.push(...c.subBranches);
-      });
-      return Array.from(new Set(allSubs));
-    }
-    const cat = CATEGORIES.find(c => c.name === selectedCategory);
-    return cat?.subBranches || [];
-  }, [selectedCategory]);
-
-  // Filtered employees list based on category & sub-branch selection
-  const filteredEmployees = useMemo(() => {
-    return (registeredEmployees || []).filter(emp => {
-      const matchesCat = selectedCategory === 'all' || 
-                         emp.category === selectedCategory || 
-                         (selectedCategory === 'Engineering' && ['CSE', 'ISE', 'AI&ML', 'ECE', 'EEE', 'Mechanical', 'Civil'].includes(emp.department || emp.subBranch));
-      
-      const matchesSub = selectedSubBranch === 'all' || 
-                         emp.subBranch === selectedSubBranch || 
-                         emp.department === selectedSubBranch;
-      
-      return matchesCat && matchesSub;
-    });
-  }, [registeredEmployees, selectedCategory, selectedSubBranch]);
-
-  const [selectedEmployeeEmail, setSelectedEmployeeEmail] = useState('');
-  const [customName, setCustomName] = useState('');
-  const [customEmail, setCustomEmail] = useState('');
-  const [isCustom, setIsCustom] = useState(false);
+  const [selectedFaculty, setSelectedFaculty] = useState(null);
   const [deskLocation, setDeskLocation] = useState(targetAsset?.labRoom || targetAsset?.location || '');
   const [assignmentNotes, setAssignmentNotes] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [assignedSuccess, setAssignedSuccess] = useState(false);
 
-  // Sync desk location when target asset changes
+  // Sync desk location and current assigned faculty when target asset changes
   useEffect(() => {
     if (targetAsset) {
       setDeskLocation(targetAsset.labRoom || targetAsset.location || '');
+      const match = faculty.find(
+        f =>
+          (targetAsset.assignedFacultyId && f.facultyId === targetAsset.assignedFacultyId) ||
+          (targetAsset.assignedTo && f.fullName?.toLowerCase() === targetAsset.assignedTo.toLowerCase())
+      );
+      setSelectedFaculty(match || null);
     }
   }, [targetAsset?.id]);
 
-  // Sync selected employee when filtered list changes
-  useEffect(() => {
-    if (filteredEmployees.length > 0) {
-      const stillInList = filteredEmployees.some(e => e.email === selectedEmployeeEmail);
-      if (!stillInList) {
-        setSelectedEmployeeEmail(filteredEmployees[0].email);
-      }
-    } else {
-      setSelectedEmployeeEmail('');
-    }
-  }, [filteredEmployees]);
-
   if (!isOpen || !targetAsset) return null;
 
-  const currentSelectedEmployee = (registeredEmployees || []).find(e => e.email === selectedEmployeeEmail);
   const isAvailableAsset = targetAsset.status === 'Available' || targetAsset.status === 'Unassigned';
 
   const handleAssign = (e) => {
     e.preventDefault();
     setSubmitting(true);
 
-    let empName = '';
-    let empEmail = '';
-    let empDept = selectedSubBranch !== 'all' ? selectedSubBranch : (targetAsset.subBranch || targetAsset.category || 'General');
-
-    if (isCustom) {
-      empName = customName.trim();
-      empEmail = customEmail.trim();
-    } else {
-      if (currentSelectedEmployee) {
-        empName = currentSelectedEmployee.name;
-        empEmail = currentSelectedEmployee.email;
-        empDept = currentSelectedEmployee.subBranch || currentSelectedEmployee.department || empDept;
-      } else {
-        empName = selectedEmployeeEmail;
-        empEmail = selectedEmployeeEmail;
-      }
-    }
-
-    if (!empName) {
-      alert('Please select or enter an employee name.');
-      setSubmitting(false);
+    // Allow selecting Unassigned to return asset to available pool
+    if (!selectedFaculty) {
+      updateAsset(
+        targetAsset.id,
+        {
+          status: 'Available',
+          assignedFacultyId: '',
+          assignedTo: '',
+          assignedUser: 'Unassigned',
+          assignee: '',
+          assignedEmail: '',
+          employeeEmail: '',
+          labRoom: deskLocation.trim() || targetAsset.labRoom || '',
+          location: deskLocation.trim() || targetAsset.location || '',
+          statusChangeNote: `Unassigned to Available pool by ${currentUser?.name || 'Admin'}`
+        },
+        currentUser?.name || 'Administrator'
+      );
+      api.post(`/assets/${targetAsset.id}/unassign`).catch(() => {});
+      api.post('/sync/mutation', {
+        type: 'ASSET_UNASSIGN',
+        payload: { id: targetAsset.id },
+        actor: currentUser?.name || 'Admin',
+        role: currentUser?.role || 'Admin'
+      }).catch(() => {});
+      setAssignedSuccess(true);
+      setTimeout(() => {
+        setSubmitting(false);
+        setAssignedSuccess(false);
+        onClose();
+      }, 500);
       return;
     }
 
+    const empName = selectedFaculty.fullName;
+    const empFacultyId = selectedFaculty.facultyId || selectedFaculty.id || '';
+    const empEmail = selectedFaculty.email || '';
+    const empDept = selectedFaculty.department || targetAsset.subBranch || targetAsset.category || 'General';
+    const matchedRoom = rooms.find(
+      r => r.name.toLowerCase() === (deskLocation || '').trim().toLowerCase()
+    );
+
     const updatedData = {
       status: 'Assigned',
+      assignedFacultyId: empFacultyId,
       assignedTo: empName,
       assignedUser: empName,
+      assignee: empName,
       assignedEmail: empEmail,
-      location: deskLocation || targetAsset.location,
+      employeeEmail: empEmail,
+      labRoom: deskLocation.trim() || targetAsset.labRoom || '',
+      roomId: matchedRoom?.roomId || targetAsset.roomId || '',
+      location: deskLocation.trim() || targetAsset.location || '',
       subBranch: targetAsset.subBranch || empDept,
-      statusChangeNote: `Assigned to ${empName} (${empEmail}) in ${empDept} by ${currentUser?.name || 'Admin'} (${currentUser?.role || 'Staff'}). Notes: ${assignmentNotes || 'N/A'}`
+      statusChangeNote: `Assigned to ${empName} (${empFacultyId}) by ${currentUser?.name || 'Admin'} (${currentUser?.role || 'Staff'}). Notes: ${assignmentNotes || 'N/A'}`
     };
 
-    // 1. Immediately update in local state via AppContext (instant reactive feedback)
+    // 1. Immediately update in local state via AppContext
     updateAsset(targetAsset.id, updatedData, currentUser?.name || 'Administrator');
 
-    // Auto-register employee account so employee can log in immediately
-    if (empName) {
+    // Sync employee login account if email present
+    if (empName && empEmail) {
       const existing = (registeredEmployees || []).find(
-        e => (empEmail && e.email?.toLowerCase() === empEmail.toLowerCase()) ||
-             e.name?.toLowerCase() === empName.toLowerCase()
+        e => e.email?.toLowerCase() === empEmail.toLowerCase()
       );
       if (!existing && typeof registerEmployee === 'function') {
-        const autoEmail = empEmail || `${empName.toLowerCase().replace(/[^a-z0-9]/g, '.')}@college.edu`;
         registerEmployee({
           name: empName,
-          email: autoEmail,
+          email: empEmail,
           department: empDept,
           password: 'Employee@123'
         });
@@ -198,18 +134,21 @@ export default function AssignAssetModal({ isOpen, onClose, asset: initialAsset 
     // 2. Notification
     addNotification({
       title: `Asset Assigned: ${targetAsset.name}`,
-      description: `Equipment allocated to ${empName} (${empDept}) by ${currentUser?.name || 'Management'}.`,
+      description: `Equipment allocated to ${empName}${empDept ? ` (${empDept})` : ''} by ${currentUser?.name || 'Management'}.`,
       type: 'asset_assigned',
       category: 'Asset',
       link: '/assets'
     });
 
-    // 3. Fire-and-forget backend sync in background (non-blocking, never freezes the button)
+    // 3. Backend sync in background
     api.post(`/assets/${targetAsset.id}/assign`, {
+      assignedFacultyId: empFacultyId,
       assignee: empName,
       employeeName: empName,
       employeeEmail: empEmail,
-      location: deskLocation || targetAsset.location,
+      labRoom: deskLocation.trim() || targetAsset.labRoom || '',
+      roomId: matchedRoom?.roomId || targetAsset.roomId || '',
+      location: deskLocation.trim() || targetAsset.location || '',
       notes: assignmentNotes
     }).catch(() => {});
 
@@ -217,18 +156,20 @@ export default function AssignAssetModal({ isOpen, onClose, asset: initialAsset 
       type: 'ASSET_ASSIGN',
       payload: {
         id: targetAsset.id,
+        assignedFacultyId: empFacultyId,
         assignee: empName,
         employeeName: empName,
         employeeEmail: empEmail,
         department: empDept,
-        location: deskLocation || targetAsset.location,
+        labRoom: deskLocation.trim() || targetAsset.labRoom || '',
+        roomId: matchedRoom?.roomId || targetAsset.roomId || '',
+        location: deskLocation.trim() || targetAsset.location || '',
         notes: assignmentNotes
       },
       actor: currentUser?.name || 'Admin',
       role: currentUser?.role || 'Admin'
     }).catch(() => {});
 
-    // 4. Visibly change button to Assigned Successfully, then close modal smoothly
     setAssignedSuccess(true);
     setTimeout(() => {
       setSubmitting(false);
@@ -331,167 +272,39 @@ export default function AssignAssetModal({ isOpen, onClose, asset: initialAsset 
             </span>
           </div>
 
-          {/* Category & Sub-Branch Filter Grid */}
-          <div className="p-3 rounded-2xl bg-[#F7F9F6] border border-[#E5EAE5] space-y-2.5">
-            <div className="flex items-center justify-between">
-              <span className="text-xs font-bold text-[#172D27] flex items-center space-x-1.5">
-                <Filter className="w-3.5 h-3.5 text-[#315F50]" />
-                <span>Filter Staff by Department &amp; Sub-Branch</span>
-              </span>
-              <button
-                type="button"
-                onClick={() => { setSelectedCategory('all'); setSelectedSubBranch('all'); }}
-                className="text-[10px] font-bold text-[#315F50] hover:underline cursor-pointer bg-emerald-50 px-2 py-0.5 rounded-lg border border-emerald-200"
-              >
-                Show All Staff ({registeredEmployees.length})
-              </button>
-            </div>
-
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-              {/* Category Dropdown */}
-              <div>
-                <label className="block text-[11px] font-semibold text-[#718078] mb-1">
-                  Category
-                </label>
-                <select
-                  value={selectedCategory}
-                  onChange={(e) => {
-                    setSelectedCategory(e.target.value);
-                    setSelectedSubBranch('all');
-                  }}
-                  className="w-full px-3 py-2 rounded-xl border border-[#CBDCD0] text-xs font-semibold text-[#172D27] bg-white focus:outline-none focus:border-[#315F50]"
-                >
-                  <option value="all">Campus-wide (All Categories &amp; Staff)</option>
-                  {CATEGORIES.map(c => (
-                    <option key={c.id} value={c.name}>{c.name}</option>
-                  ))}
-                </select>
-              </div>
-
-              {/* Sub-Branch Dropdown */}
-              <div>
-                <label className="block text-[11px] font-semibold text-[#718078] mb-1">
-                  Sub-Branch / Department
-                </label>
-                <select
-                  value={selectedSubBranch}
-                  onChange={(e) => setSelectedSubBranch(e.target.value)}
-                  className="w-full px-3 py-2 rounded-xl border border-[#CBDCD0] text-xs font-semibold text-[#172D27] bg-white focus:outline-none focus:border-[#315F50]"
-                >
-                  <option value="all">
-                    {selectedCategory === 'all' 
-                      ? `All Departments (${registeredEmployees.length} Total Staff)` 
-                      : `All Sub-Branches (${availableSubBranches.length})`}
-                  </option>
-                  {availableSubBranches.map(sb => (
-                    <option key={sb} value={sb}>{sb}</option>
-                  ))}
-                </select>
-              </div>
-            </div>
-          </div>
-
-          {/* Toggle between Registered Employee vs Custom Entry */}
-          <div className="flex items-center justify-between pt-1">
-            <label className="text-xs font-bold text-[#172D27]">
-              Choose Assignee ({filteredEmployees.length} Available in this Sub-Branch)
+          {/* Searchable Faculty Selection */}
+          <div className="space-y-1.5">
+            <label className="text-xs font-bold text-[#172D27] block">
+              Select Faculty Member *
             </label>
-            <button
-              type="button"
-              onClick={() => setIsCustom(!isCustom)}
-              className="text-[11px] font-bold text-[#315F50] hover:underline cursor-pointer"
-            >
-              {isCustom ? '← Select Registered Staff' : '+ Enter Custom Employee'}
-            </button>
+            <FacultySearchSelect
+              valueId={selectedFaculty?.facultyId || ''}
+              valueName={selectedFaculty?.fullName || ''}
+              onChange={(fac) => setSelectedFaculty(fac)}
+              includeUnassigned
+              unassignedLabel="Unassigned (Return to Available Pool)"
+              placeholder="Search faculty by name or department..."
+            />
           </div>
 
-          {!isCustom ? (
-            <div className="space-y-2">
-              <select
-                value={selectedEmployeeEmail}
-                onChange={(e) => setSelectedEmployeeEmail(e.target.value)}
-                className="w-full px-3.5 py-2.5 rounded-xl border border-[#cbdcd0] text-xs text-[#172D27] bg-white focus:outline-none focus:border-[#315F50] font-medium"
-                required
-              >
-                {filteredEmployees.length === 0 ? (
-                  <option value="">No employees found in this sub-branch</option>
-                ) : (
-                  filteredEmployees.map((emp) => (
-                    <option key={emp.email} value={emp.email}>
-                      {emp.name} — {emp.title || 'Staff Member'} ({emp.subBranch || emp.department})
-                    </option>
-                  ))
-                )}
-              </select>
-
-              {/* Selected Employee Live Preview Card */}
-              {currentSelectedEmployee && (
-                <div className="p-3 rounded-2xl bg-[#F0F4F1] border border-[#CBDCD0] flex items-center justify-between">
-                  <div className="flex items-center space-x-3">
-                    <div className="w-9 h-9 rounded-full bg-[#315F50] text-white font-extrabold flex items-center justify-center text-xs shadow-xs">
-                      {currentSelectedEmployee.avatar || currentSelectedEmployee.name.charAt(0)}
-                    </div>
-                    <div>
-                      <span className="text-xs font-extrabold text-[#172D27] block">
-                        {currentSelectedEmployee.name}
-                      </span>
-                      <span className="text-[10px] text-[#718078] block">
-                        {currentSelectedEmployee.title || 'Staff Member'} &bull; {currentSelectedEmployee.subBranch || currentSelectedEmployee.department}
-                      </span>
-                      <span className="text-[10px] text-[#315F50] font-mono block">
-                        {currentSelectedEmployee.email}
-                      </span>
-                    </div>
-                  </div>
-                  <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-white text-[#315F50] border border-[#CBDCD0]">
-                    Verified
-                  </span>
-                </div>
-              )}
-            </div>
-          ) : (
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <div>
-                <label className="block text-xs font-semibold text-[#718078] mb-1">
-                  Employee Full Name *
-                </label>
-                <input
-                  type="text"
-                  required={isCustom}
-                  value={customName}
-                  onChange={(e) => setCustomName(e.target.value)}
-                  placeholder="e.g. Vikram Naik"
-                  className="w-full px-3.5 py-2.5 rounded-xl border border-[#cbdcd0] text-xs text-[#172D27] focus:outline-none focus:border-[#315F50]"
-                />
-              </div>
-              <div>
-                <label className="block text-xs font-semibold text-[#718078] mb-1">
-                  Employee Email Address *
-                </label>
-                <input
-                  type="email"
-                  required={isCustom}
-                  value={customEmail}
-                  onChange={(e) => setCustomEmail(e.target.value)}
-                  placeholder="e.g. employee@college.edu"
-                  className="w-full px-3.5 py-2.5 rounded-xl border border-[#cbdcd0] text-xs text-[#172D27] focus:outline-none focus:border-[#315F50]"
-                />
-              </div>
-            </div>
-          )}
-
-          {/* Desk / Lab Location */}
+          {/* Room / Desk Location */}
           <div>
             <label className="block text-xs font-bold text-[#172D27] mb-1">
-              Desk / Pod / Lab Location
+              Room / Lab Location
             </label>
             <input
               type="text"
+              list="assign-asset-rooms-list"
               value={deskLocation}
               onChange={(e) => setDeskLocation(e.target.value)}
-              placeholder="e.g. ISE Lab 1 / Faculty Desk 04"
+              placeholder="Select existing room or type room name"
               className="w-full px-3.5 py-2.5 rounded-xl border border-[#cbdcd0] text-xs text-[#172D27] focus:outline-none focus:border-[#315F50]"
             />
+            <datalist id="assign-asset-rooms-list">
+              {rooms.map(r => (
+                <option key={r.id || r.name} value={r.name} />
+              ))}
+            </datalist>
           </div>
 
           {/* Allocation Notes */}

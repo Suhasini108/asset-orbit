@@ -1,17 +1,19 @@
-import React, { useState, useMemo, useEffect } from 'react';
-import { X, Box, Plus, Layers, AlertCircle, CheckCircle2, User, Building2, MapPin, Shield } from 'lucide-react';
+import React, { useState, useEffect } from 'react';
+import { X, Box, Plus, Layers } from 'lucide-react';
 import { useApp } from '../../context/AppContext';
 import { useAuth } from '../../context/AuthContext';
+import FacultySearchSelect from '../common/FacultySearchSelect';
 
 export default function AddAssetModal({ isOpen, onClose, initialLab = null }) {
-  const { categories, addAsset } = useApp();
+  const { categories, rooms = [], addAsset } = useApp();
   const { registeredEmployees = [], registerEmployee, currentUser } = useAuth();
 
   const [formData, setFormData] = useState({
     name: initialLab ? `Dell OptiPlex 7090 Tower (${initialLab.dept} Lab)` : 'Dell OptiPlex 7090 Tower',
     category: 'Engineering',
     subBranch: initialLab ? initialLab.dept : 'CSE',
-    labRoom: initialLab ? initialLab.name : 'CSE Lab 1 (Turing)',
+    labRoom: initialLab ? initialLab.name : '',
+    roomId: '',
     benchNumber: 'Bench 01',
     serialNumber: `OPT-${initialLab ? initialLab.dept : 'CSE'}-${Math.floor(1000 + Math.random() * 9000)}`,
     quantity: 1,
@@ -21,53 +23,33 @@ export default function AddAssetModal({ isOpen, onClose, initialLab = null }) {
     salvageValue: 5000,
     usefulLifeYears: 5,
     warrantyExpiry: new Date(Date.now() + 3 * 365 * 24 * 60 * 60 * 1000).toISOString().slice(0, 10),
-    location: initialLab ? `${initialLab.room}, Academic Block` : 'Main Academic Block Room 301',
-    status: 'Available', // default to Available or Assigned
+    location: initialLab ? `${initialLab.room || initialLab.name}, Academic Block` : '',
+    status: 'Available',
+    assignedFacultyId: '',
     assignedTo: '',
-    assignedUser: 'Unassigned Pool',
+    assignedUser: 'Unassigned',
     assignedEmail: ''
   });
 
-  const [assignDirectly, setAssignDirectly] = useState(false);
-  const [selectedEmpEmail, setSelectedEmpEmail] = useState('');
-  const [customName, setCustomName] = useState('');
-  const [customEmail, setCustomEmail] = useState('');
-  const [isCustom, setIsCustom] = useState(false);
+  const [selectedFaculty, setSelectedFaculty] = useState(null);
   const [errors, setErrors] = useState({});
+
+  useEffect(() => {
+    if (isOpen && initialLab) {
+      setFormData(prev => ({
+        ...prev,
+        subBranch: initialLab.dept || prev.subBranch,
+        labRoom: initialLab.name || prev.labRoom
+      }));
+    }
+  }, [isOpen, initialLab]);
 
   const selectedCategoryObj = categories.find(c => c.name === formData.category) || categories[0];
   const subBranches = (selectedCategoryObj?.subBranches || ['General']).filter(
     sb => sb !== 'Data Science' && sb !== 'Cyber Security'
   );
 
-  // Filtered employees for the currently selected sub-branch / department
-  const filteredEmployees = useMemo(() => {
-    return (registeredEmployees || []).filter(emp => {
-      const matchesCat = formData.category === 'all' || 
-                         emp.category === formData.category || 
-                         (formData.category === 'Engineering' && ['CSE', 'ISE', 'AI&ML', 'ECE', 'EEE', 'Mechanical', 'Civil'].includes(emp.department || emp.subBranch));
-      
-      const matchesSub = formData.subBranch === 'all' || 
-                         emp.subBranch === formData.subBranch || 
-                         emp.department === formData.subBranch;
-      
-      return matchesCat && matchesSub;
-    });
-  }, [registeredEmployees, formData.category, formData.subBranch]);
-
-  // Set default selected employee when filtered list updates
-  useEffect(() => {
-    if (filteredEmployees.length > 0) {
-      const stillIn = filteredEmployees.some(e => e.email === selectedEmpEmail);
-      if (!stillIn) setSelectedEmpEmail(filteredEmployees[0].email);
-    } else {
-      setSelectedEmpEmail('');
-    }
-  }, [filteredEmployees]);
-
   if (!isOpen) return null;
-
-  const currentEmp = (registeredEmployees || []).find(e => e.email === selectedEmpEmail);
 
   const handleChange = (e) => {
     const { name, value } = e.target;
@@ -101,31 +83,31 @@ export default function AddAssetModal({ isOpen, onClose, initialLab = null }) {
     }
 
     let finalStatus = formData.status;
+    let finalFacultyId = '';
     let finalAssignedTo = '';
     let finalAssignedEmail = '';
 
-    if (assignDirectly) {
-      finalStatus = 'Assigned';
-      if (isCustom) {
-        finalAssignedTo = customName.trim() || 'Department Faculty';
-        finalAssignedEmail = customEmail.trim() || '';
-      } else if (currentEmp) {
-        finalAssignedTo = currentEmp.name;
-        finalAssignedEmail = currentEmp.email;
-      } else {
-        finalAssignedTo = selectedEmpEmail || 'Department Faculty';
-        finalAssignedEmail = selectedEmpEmail || '';
-      }
+    if (selectedFaculty) {
+      finalStatus = finalStatus === 'Available' ? 'Assigned' : finalStatus;
+      finalFacultyId = selectedFaculty.facultyId || selectedFaculty.id || '';
+      finalAssignedTo = selectedFaculty.fullName;
+      finalAssignedEmail = selectedFaculty.email || '';
     } else if (finalStatus === 'Available') {
+      finalFacultyId = '';
       finalAssignedTo = '';
       finalAssignedEmail = '';
     }
+
+    const matchedRoom = rooms.find(
+      r => r.name.toLowerCase() === (formData.labRoom || '').trim().toLowerCase()
+    );
 
     const assetPayload = {
       name: formData.name.trim(),
       category: formData.category,
       subBranch: formData.subBranch,
-      labRoom: formData.labRoom,
+      labRoom: formData.labRoom.trim(),
+      roomId: matchedRoom?.roomId || formData.roomId || '',
       benchNumber: formData.benchNumber,
       serialNumber: formData.serialNumber.trim(),
       vendor: formData.vendor || 'Institutional Supply',
@@ -134,32 +116,34 @@ export default function AddAssetModal({ isOpen, onClose, initialLab = null }) {
       salvageValue: parseFloat(formData.salvageValue) || 0,
       usefulLifeYears: parseInt(formData.usefulLifeYears, 10) || 5,
       warrantyExpiry: formData.warrantyExpiry,
-      location: formData.location,
+      location: formData.location.trim() || formData.labRoom.trim(),
       status: finalStatus,
+      assignedFacultyId: finalFacultyId,
       assignedTo: finalAssignedTo,
-      assignedUser: finalAssignedTo || (finalStatus === 'Available' ? 'Unassigned Pool' : 'Department Pool'),
-      assignedEmail: finalAssignedEmail
+      assignedUser: finalAssignedTo || (finalStatus === 'Available' ? 'Unassigned' : 'Department Pool'),
+      assignee: finalAssignedTo,
+      assignedEmail: finalAssignedEmail,
+      employeeEmail: finalAssignedEmail
     };
 
     addAsset(assetPayload, parseInt(formData.quantity, 10), currentUser?.name || 'Workspace Admin');
 
-    // If directly assigned to an employee, ensure their account exists so they can log in
-    if (assignDirectly && finalAssignedTo) {
+    // Ensure employee login account sync if faculty has email
+    if (selectedFaculty && finalAssignedEmail) {
       const existing = (registeredEmployees || []).find(
-        e => (finalAssignedEmail && e.email?.toLowerCase() === finalAssignedEmail.toLowerCase()) ||
-             e.name?.toLowerCase() === finalAssignedTo.toLowerCase()
+        e => e.email?.toLowerCase() === finalAssignedEmail.toLowerCase()
       );
       if (!existing && typeof registerEmployee === 'function') {
-        const autoEmail = finalAssignedEmail || `${finalAssignedTo.toLowerCase().replace(/[^a-z0-9]/g, '.')}@college.edu`;
         registerEmployee({
           name: finalAssignedTo,
-          email: autoEmail,
-          department: formData.subBranch || formData.category || 'ISE',
+          email: finalAssignedEmail,
+          department: selectedFaculty.department || formData.subBranch || 'ISE',
           password: 'Employee@123'
         });
       }
     }
 
+    setSelectedFaculty(null);
     onClose();
   };
 
@@ -331,8 +315,7 @@ export default function AddAssetModal({ isOpen, onClose, initialLab = null }) {
                 value={formData.status}
                 onChange={(e) => {
                   handleChange(e);
-                  if (e.target.value === 'Assigned') setAssignDirectly(true);
-                  if (e.target.value === 'Available') setAssignDirectly(false);
+                  if (e.target.value === 'Available') setSelectedFaculty(null);
                 }}
                 className="w-full px-3.5 py-2.5 text-xs rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-white font-medium"
               >
@@ -343,115 +326,48 @@ export default function AddAssetModal({ isOpen, onClose, initialLab = null }) {
             </div>
           </div>
 
-          {/* Section 4: Employee Assignment Toggle & Fields */}
-          <div className="p-4 rounded-2xl bg-[#F7F9F6] dark:bg-slate-900 border border-[#CBDCD0] space-y-3">
-            <div className="flex items-center justify-between">
-              <div className="flex items-center space-x-2">
-                <input
-                  type="checkbox"
-                  id="assignDirectly"
-                  checked={assignDirectly}
-                  onChange={(e) => {
-                    setAssignDirectly(e.target.checked);
-                    if (e.target.checked) setFormData(prev => ({ ...prev, status: 'Assigned' }));
-                  }}
-                  className="w-4 h-4 text-[#315F50] rounded focus:ring-[#315F50] cursor-pointer"
-                />
-                <label htmlFor="assignDirectly" className="text-xs font-bold text-slate-900 dark:text-white cursor-pointer">
-                  Assign this new asset directly to an employee in {formData.subBranch}
-                </label>
-              </div>
-              {assignDirectly && (
-                <button
-                  type="button"
-                  onClick={() => setIsCustom(!isCustom)}
-                  className="text-[10px] font-bold text-[#315F50] hover:underline"
-                >
-                  {isCustom ? '← Pick Registered Staff' : '+ Custom Staff'}
-                </button>
-              )}
-            </div>
-
-            {assignDirectly && (
-              <div className="space-y-2.5 pt-1">
-                {!isCustom ? (
-                  <div>
-                    <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-400 mb-1">
-                      Select {formData.subBranch} Staff Member ({filteredEmployees.length} available)
-                    </label>
-                    <select
-                      value={selectedEmpEmail}
-                      onChange={(e) => setSelectedEmpEmail(e.target.value)}
-                      className="w-full px-3.5 py-2.5 text-xs rounded-xl bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-white font-medium"
-                    >
-                      {filteredEmployees.length === 0 ? (
-                        <option value="">No staff in {formData.subBranch} — select custom or general</option>
-                      ) : (
-                        filteredEmployees.map(emp => (
-                          <option key={emp.email} value={emp.email}>
-                            {emp.name} — {emp.title || 'Staff'} ({emp.subBranch || emp.department})
-                          </option>
-                        ))
-                      )}
-                    </select>
-
-                    {currentEmp && (
-                      <div className="mt-2 p-2.5 rounded-xl bg-[#E6EFE8] border border-[#A9C7B5]/60 flex items-center justify-between text-xs">
-                        <span className="font-extrabold text-[#172D27]">
-                          👤 {currentEmp.name} ({currentEmp.email})
-                        </span>
-                        <span className="text-[10px] font-bold text-[#315F50]">
-                          {currentEmp.title}
-                        </span>
-                      </div>
-                    )}
-                  </div>
-                ) : (
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                    <div>
-                      <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-400 mb-1">
-                        Employee Full Name *
-                      </label>
-                      <input
-                        type="text"
-                        value={customName}
-                        onChange={(e) => setCustomName(e.target.value)}
-                        placeholder="e.g. Vikram Naik"
-                        className="w-full px-3 py-2 text-xs rounded-xl bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-white"
-                      />
-                    </div>
-                    <div>
-                      <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-400 mb-1">
-                        Employee Email *
-                      </label>
-                      <input
-                        type="email"
-                        value={customEmail}
-                        onChange={(e) => setCustomEmail(e.target.value)}
-                        placeholder="e.g. employee@college.edu"
-                        className="w-full px-3 py-2 text-xs rounded-xl bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-white"
-                      />
-                    </div>
-                  </div>
-                )}
-              </div>
-            )}
+          {/* Section 4: Searchable Faculty Assignment */}
+          <div className="p-4 rounded-2xl bg-[#F7F9F6] dark:bg-slate-900 border border-[#CBDCD0] space-y-2">
+            <label className="block text-xs font-bold text-slate-900 dark:text-white">
+              Assign to Faculty Member (Optional)
+            </label>
+            <FacultySearchSelect
+              valueId={selectedFaculty?.facultyId || ''}
+              valueName={selectedFaculty?.fullName || ''}
+              onChange={(fac) => {
+                setSelectedFaculty(fac);
+                setFormData(prev => ({
+                  ...prev,
+                  status: fac ? 'Assigned' : 'Available',
+                  assignedFacultyId: fac ? fac.facultyId : '',
+                  assignedTo: fac ? fac.fullName : ''
+                }));
+              }}
+              includeUnassigned
+              unassignedLabel="Unassigned (Keep in Available Pool)"
+            />
           </div>
 
-          {/* Section 5: Location Details */}
+          {/* Section 5: Room / Location Details */}
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
             <div>
               <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
-                Lab Room / Department Wing
+                Room / Lab Location *
               </label>
               <input
                 type="text"
                 name="labRoom"
+                list="assetorbit-rooms-list"
                 value={formData.labRoom}
                 onChange={handleChange}
-                placeholder="e.g. Room 204, Academic Block"
+                placeholder="Select existing room or enter room name (e.g. Room 204)"
                 className="w-full px-3.5 py-2.5 text-xs rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-white"
               />
+              <datalist id="assetorbit-rooms-list">
+                {rooms.map(r => (
+                  <option key={r.id || r.name} value={r.name} />
+                ))}
+              </datalist>
             </div>
 
             <div>

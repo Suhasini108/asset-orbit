@@ -3,8 +3,10 @@ import Subscription from "./models/Subscription.js";
 import MaintenanceTicket from "./models/MaintenanceTicket.js";
 import Vendor from "./models/Vendor.js";
 import User from "./models/User.js";
+import { ensureFacultySeeded } from "./routes/faculty.js";
 
 export async function seedDemoData() {
+  await ensureFacultySeeded();
   // 1. Seed Preset Users
   const userCount = await User.countDocuments();
   if (userCount === 0) {

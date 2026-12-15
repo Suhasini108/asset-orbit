@@ -42,6 +42,8 @@ import {
 import { useApp } from '../context/AppContext';
 import { useAuth } from '../context/AuthContext';
 import HealthSupportModal from '../components/common/HealthSupportModal';
+import FacultyAvatar from '../components/common/FacultyAvatar';
+import { isAssetAssignedToUser } from '../utils/employeeMatching';
 
 export default function DashboardPage({
   onOpenAddAsset,
@@ -49,7 +51,7 @@ export default function DashboardPage({
   onOpenSetReminder,
   onOpenEmailBroadcast
 }) {
-  const { assets, subscriptions, notifications, tickets } = useApp();
+  const { assets, subscriptions, notifications, tickets, faculty = [] } = useApp();
   const { currentUser } = useAuth();
   const navigate = useNavigate();
 
@@ -100,32 +102,20 @@ export default function DashboardPage({
   }, [assets]);
 
   // Employee Assigned Assets Isolation (Strictly personal equipment)
-  const employeeAssignedAssets = useMemo(() => {
-    const empName = (currentUser?.name || '').toLowerCase().trim();
+  const matchedFacultyProfile = useMemo(() => {
     const empEmail = (currentUser?.email || '').toLowerCase().trim();
-    if (!empName && !empEmail) return [];
-    return (assets || []).filter(a => {
-      if (a.status === 'Available' || a.status === 'Retired' || a.status === 'Disposed') return false;
-      const aTo = (a.assignedTo || a.assignee || '').toLowerCase().trim();
-      const aUser = (a.assignedUser || '').toLowerCase().trim();
-      const aEmail = (a.assignedEmail || a.employeeEmail || '').toLowerCase().trim();
+    const empName = (currentUser?.name || '').toLowerCase().trim();
+    return faculty.find(
+      f =>
+        (currentUser?.facultyId && f.facultyId === currentUser.facultyId) ||
+        (empEmail && f.email && f.email.toLowerCase() === empEmail) ||
+        (empName && f.fullName?.toLowerCase() === empName)
+    ) || null;
+  }, [faculty, currentUser]);
 
-      const matchesEmail = Boolean(empEmail && aEmail === empEmail);
-      const firstNameEmp = empName.split(' ')[0] || '';
-      const firstNameAssignee = (aTo || aUser).split(' ')[0] || '';
-
-      const matchesName = Boolean(
-        empName && (
-          aTo === empName ||
-          aUser === empName ||
-          (aTo && aTo !== 'unassigned' && (aTo.includes(empName) || empName.includes(aTo))) ||
-          (aUser && aUser !== 'unassigned' && (aUser.includes(empName) || empName.includes(aUser))) ||
-          (firstNameEmp.length > 2 && firstNameEmp === firstNameAssignee)
-        )
-      );
-
-      return matchesEmail || matchesName;
-    });
+  const employeeAssignedAssets = useMemo(() => {
+    if (!currentUser) return [];
+    return (assets || []).filter(a => isAssetAssignedToUser(a, currentUser));
   }, [assets, currentUser]);
 
   // Employee Departmental Subscriptions Isolation
@@ -321,22 +311,35 @@ export default function DashboardPage({
         {/* 1. EMPLOYEE WELCOME BANNER */}
         <div className="relative overflow-hidden rounded-3xl bg-gradient-to-r from-[#234937] via-[#2d5642] to-[#3f7358] text-white p-5 sm:p-7 md:p-9 shadow-xl shadow-[#234937]/10">
           <div className="relative z-10 flex flex-col md:flex-row md:items-center justify-between gap-6">
-            <div className="space-y-2">
-              <div className="flex items-center space-x-2">
-                <span className="text-[10px] font-extrabold uppercase tracking-widest text-[#badcc9] bg-white/15 px-3 py-1 rounded-full inline-block backdrop-blur-md">
-                  Employee Self-Service Portal
-                </span>
-                <span className="text-[10px] font-bold text-white bg-white/10 px-2.5 py-0.5 rounded-full">
-                  Dept: {currentUser?.department || 'Engineering'}
-                </span>
+            <div className="flex items-start space-x-4">
+              <FacultyAvatar
+                photoUrl={matchedFacultyProfile?.photoUrl || currentUser?.photoUrl || ''}
+                name={currentUser?.name}
+                size="xl"
+                className="border-2 border-white/50 shadow-lg hidden sm:flex"
+              />
+              <div className="space-y-2">
+                <div className="flex items-center flex-wrap gap-2">
+                  <span className="text-[10px] font-extrabold uppercase tracking-widest text-[#badcc9] bg-white/15 px-3 py-1 rounded-full inline-block backdrop-blur-md">
+                    Employee Self-Service Portal
+                  </span>
+                  <span className="text-[10px] font-bold text-white bg-white/10 px-2.5 py-0.5 rounded-full">
+                    Dept: {matchedFacultyProfile?.department || currentUser?.department || 'Engineering'}
+                  </span>
+                  {(matchedFacultyProfile?.designation || currentUser?.title) && (
+                    <span className="text-[10px] font-bold text-[#d8eee1] bg-white/10 px-2.5 py-0.5 rounded-full">
+                      {matchedFacultyProfile?.designation || currentUser?.title}
+                    </span>
+                  )}
+                </div>
+                <h1 className="text-2xl sm:text-3xl font-extrabold text-white tracking-tight flex items-center space-x-2">
+                  <span>Welcome back, {currentUser?.name}!</span>
+                  <span className="text-xl">🌱</span>
+                </h1>
+                <p className="text-xs sm:text-sm text-[#d8eee1] font-medium max-w-xl">
+                  View your assigned institutional hardware, track issue reports, and request repairs or returns for administrative approval.
+                </p>
               </div>
-              <h1 className="text-2xl sm:text-3xl font-extrabold text-white tracking-tight flex items-center space-x-2">
-                <span>Welcome back, {currentUser?.name}!</span>
-                <span className="text-xl">🌱</span>
-              </h1>
-              <p className="text-xs sm:text-sm text-[#d8eee1] font-medium max-w-xl">
-                View your assigned institutional hardware, track issue reports, and request repairs or returns for administrative approval.
-              </p>
             </div>
 
             <div className="flex items-center space-x-3 flex-shrink-0">

@@ -15,10 +15,11 @@ import {
 import { useAuth } from '../../context/AuthContext';
 import { useApp } from '../../context/AppContext';
 import { useNavigate } from 'react-router-dom';
+import FacultyAvatar from '../common/FacultyAvatar';
 
 export default function Header({ onOpenEmailBroadcast, onToggleMobileMenu }) {
   const { currentUser, logout } = useAuth();
-  const { notifications } = useApp();
+  const { notifications, faculty = [] } = useApp();
   const navigate = useNavigate();
 
   const [searchQuery, setSearchQuery] = useState('');
@@ -29,7 +30,13 @@ export default function Header({ onOpenEmailBroadcast, onToggleMobileMenu }) {
 
   const isManagement = currentUser?.role === 'Admin' || currentUser?.role === 'IT Manager';
   const displayName = currentUser?.role === 'Admin' ? 'Admin' : currentUser.name;
-  const displayAvatar = currentUser?.role === 'Admin' ? 'A' : (currentUser.avatar || 'U');
+  const matchedFaculty = faculty.find(
+    f =>
+      (currentUser.facultyId && f.facultyId === currentUser.facultyId) ||
+      (currentUser.email && f.email && f.email.toLowerCase() === currentUser.email.toLowerCase()) ||
+      (currentUser.name && f.fullName?.toLowerCase() === currentUser.name.toLowerCase())
+  );
+  const resolvedPhotoUrl = matchedFaculty?.photoUrl || currentUser.photoUrl || '';
 
   const handleSignOut = () => {
     logout();
@@ -146,9 +153,11 @@ export default function Header({ onOpenEmailBroadcast, onToggleMobileMenu }) {
             onClick={() => setProfileDropdownOpen(!profileDropdownOpen)}
             className="flex items-center space-x-2.5 p-1 sm:pr-3 rounded-full hover:bg-[#F7F8F5] transition-colors"
           >
-            <div className="w-8 h-8 rounded-full bg-[#315F50] text-white font-extrabold flex items-center justify-center text-xs shadow-xs">
-              {displayAvatar}
-            </div>
+            <FacultyAvatar
+              photoUrl={currentUser?.role === 'Admin' ? '' : resolvedPhotoUrl}
+              name={displayName}
+              size="sm"
+            />
             <span className="text-xs font-bold text-[#172D27] hidden sm:inline">
               {displayName}
             </span>

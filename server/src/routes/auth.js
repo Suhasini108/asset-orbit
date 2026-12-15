@@ -273,14 +273,38 @@ router.post("/login", asyncHandler(async (req, res) => {
     user = emp;
   }
 
+  // Enrich Employee user with matching Faculty profile (photoUrl, facultyId, title, aliases)
+  if (user.role === "Employee") {
+    const matchedFac = syncStore.getFaculty().find(
+      f => (user.facultyId && f.facultyId === user.facultyId) ||
+           (user.email && f.email && f.email.toLowerCase() === user.email.toLowerCase()) ||
+           (user.name && f.fullName.toLowerCase() === user.name.toLowerCase())
+    );
+    if (matchedFac) {
+      user = {
+        ...user,
+        facultyId: matchedFac.facultyId,
+        name: matchedFac.fullName || user.name,
+        photoUrl: matchedFac.photoUrl || user.photoUrl || "",
+        title: matchedFac.designation || user.title || "Faculty / Staff Member",
+        department: matchedFac.department || user.department || "Engineering",
+        aliases: matchedFac.aliases || user.aliases || []
+      };
+    }
+  }
+
   // Issue Cryptographically Signed JWT Token
   const token = jwt.sign(
     {
       id: user.id || user._id,
+      facultyId: user.facultyId || "",
       name: user.name,
       email: user.email,
       role: user.role,
       department: user.department,
+      title: user.title || "",
+      photoUrl: user.photoUrl || "",
+      aliases: user.aliases || [],
       permissions: user.permissions
     },
     JWT_SECRET,
@@ -302,10 +326,14 @@ router.post("/login", asyncHandler(async (req, res) => {
     token,
     user: {
       id: user.id || user._id,
+      facultyId: user.facultyId || "",
       name: user.name,
       email: user.email,
       role: user.role,
       department: user.department,
+      title: user.title || "",
+      photoUrl: user.photoUrl || "",
+      aliases: user.aliases || [],
       permissions: user.permissions,
       avatar: user.avatar || user.name.charAt(0).toUpperCase()
     }

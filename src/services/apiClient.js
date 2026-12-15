@@ -49,9 +49,10 @@ export async function apiRequest(endpoint, options = {}) {
     headers['Authorization'] = `Bearer ${token}`;
   }
 
-  // 6-second client-side timeout to prevent any async freeze or network lock
+  // Configurable client-side timeout (default 8s, larger for image uploads)
+  const timeoutMs = options.timeoutMs || 8000;
   const controller = new AbortController();
-  const timeoutId = setTimeout(() => controller.abort(), 6000);
+  const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
 
   try {
     let response = await fetch(url, {
@@ -60,13 +61,15 @@ export async function apiRequest(endpoint, options = {}) {
       signal: controller.signal
     }).catch(() => null);
 
-    // If local fetch failed or returned HTML/404 on localhost, seamlessly fallback to central cloud API with fresh controller
+    // Only fallback to PROD_API on localhost when local fetch failed, timed out, returned 404, or returned non-JSON (Vite HTML error)
     const isLocalhost = typeof window !== 'undefined' && (window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1');
-    if ((!response || !response.ok) && isLocalhost && !url.startsWith(PROD_API)) {
+    const localContentType = response ? (response.headers.get('content-type') || '') : '';
+    const shouldFallback = !response || response.status === 404 || (response.status >= 500 && !localContentType.includes('application/json'));
+    if (shouldFallback && isLocalhost && !url.startsWith(PROD_API)) {
       const fallbackUrl = `${PROD_API}${endpoint.startsWith('/') ? endpoint : `/${endpoint}`}`;
       try {
         const fallbackCtrl = new AbortController();
-        const fallbackTimeout = setTimeout(() => fallbackCtrl.abort(), 6000);
+        const fallbackTimeout = setTimeout(() => fallbackCtrl.abort(), timeoutMs);
         const cloudResponse = await fetch(fallbackUrl, {
           ...options,
           headers,
@@ -85,7 +88,6 @@ export async function apiRequest(endpoint, options = {}) {
 
     const contentType = response.headers.get('content-type') || '';
     if (!contentType.includes('application/json')) {
-      // In case an HTML error page was returned
       return { ok: false, status: response.status, offline: true, error: 'Non-JSON response' };
     }
 
@@ -94,7 +96,8 @@ export async function apiRequest(endpoint, options = {}) {
       ok: response.ok,
       status: response.status,
       data: data.data !== undefined ? data.data : data,
-      raw: data
+      raw: data,
+      error: data.message || data.error || ''
     };
   } catch (error) {
     console.warn(`[AssetOrbit API] Request notice for ${endpoint}:`, error.message);
@@ -110,9 +113,9 @@ export async function apiRequest(endpoint, options = {}) {
 }
 
 export const api = {
-  get: (endpoint) => apiRequest(endpoint, { method: 'GET' }),
-  post: (endpoint, body) => apiRequest(endpoint, { method: 'POST', body: JSON.stringify(body) }),
-  put: (endpoint, body) => apiRequest(endpoint, { method: 'PUT', body: JSON.stringify(body) }),
-  patch: (endpoint, body) => apiRequest(endpoint, { method: 'PATCH', body: JSON.stringify(body) }),
-  delete: (endpoint) => apiRequest(endpoint, { method: 'DELETE' })
+  get: (endpoint, opts = {}) => apiRequest(endpoint, { method: 'GET', ...opts }),
+  post: (endpoint, body, opts = {}) => apiRequest(endpoint, { method: 'POST', body: JSON.stringify(body), ...opts }),
+  put: (endpoint, body, opts = {}) => apiRequest(endpoint, { method: 'PUT', body: JSON.stringify(body), ...opts }),
+  patch: (endpoint, body, opts = {}) => apiRequest(endpoint, { method: 'PATCH', body: JSON.stringify(body), ...opts }),
+  delete: (endpoint, opts = {}) => apiRequest(endpoint, { method: 'DELETE', ...opts })
 };

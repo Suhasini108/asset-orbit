@@ -4,7 +4,7 @@ const auditLogSchema = new mongoose.Schema({
   action: { type: String, required: true, trim: true },
   entityType: { 
     type: String, 
-    enum: ["Asset", "Subscription", "Ticket", "Vendor", "User", "System"], 
+    enum: ["Asset", "Subscription", "Ticket", "Vendor", "User", "Faculty", "Room", "System"], 
     default: "Asset" 
   },
   entityId: { type: String, default: "" },

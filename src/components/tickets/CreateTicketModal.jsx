@@ -1,12 +1,15 @@
 import React, { useState } from 'react';
-import { X, Ticket, Upload, AlertCircle, Plus, Image } from 'lucide-react';
+import { X, Ticket, Upload, Plus, Image } from 'lucide-react';
 import { useApp } from '../../context/AppContext';
 import { useAuth } from '../../context/AuthContext';
+import { isAssetAssignedToUser } from '../../utils/employeeMatching';
+import FacultySearchSelect from '../common/FacultySearchSelect';
 
 export default function CreateTicketModal({ isOpen, onClose, initialAsset = null }) {
   const { assets, createTicket } = useApp();
   const { currentUser } = useAuth();
 
+  const [selectedFaculty, setSelectedFaculty] = useState(null);
   const [formData, setFormData] = useState({
     title: initialAsset ? `Issue on ${initialAsset.name} (${initialAsset.benchNumber || initialAsset.id})` : '',
     description: '',
@@ -57,8 +60,9 @@ export default function CreateTicketModal({ isOpen, onClose, initialAsset = null
       category: formData.category,
       priority: formData.priority,
       photoUrl: formData.photoUrl,
-      reporterName: currentUser?.name || 'Staff Member',
-      reporterEmail: currentUser?.email || 'staff@college.edu',
+      reporterFacultyId: selectedFaculty?.facultyId || currentUser?.facultyId || '',
+      reporterName: selectedFaculty?.fullName || currentUser?.name || 'Staff Member',
+      reporterEmail: selectedFaculty?.email || currentUser?.email || 'staff@college.edu',
       reporterRole: currentUser?.role || 'Employee'
     }, currentUser?.name || 'Staff Member');
 
@@ -67,11 +71,7 @@ export default function CreateTicketModal({ isOpen, onClose, initialAsset = null
 
   const isEmployee = currentUser?.role === 'Employee';
   const employeeAssets = isEmployee
-    ? assets.filter(a =>
-        (a.assignedTo && a.assignedTo.toLowerCase().includes((currentUser?.name || '').toLowerCase())) ||
-        (a.assignedUser && a.assignedUser.toLowerCase().includes((currentUser?.name || '').toLowerCase())) ||
-        (a.assignedEmail && a.assignedEmail.toLowerCase() === (currentUser?.email || '').toLowerCase())
-      )
+    ? assets.filter(a => isAssetAssignedToUser(a, currentUser))
     : assets;
 
   return (
@@ -154,6 +154,21 @@ export default function CreateTicketModal({ isOpen, onClose, initialAsset = null
               </select>
             </div>
           </div>
+
+          {!isEmployee && (
+            <div>
+              <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
+                Affected Faculty Member (Optional)
+              </label>
+              <FacultySearchSelect
+                valueId={selectedFaculty?.facultyId || ''}
+                valueName={selectedFaculty?.fullName || ''}
+                onChange={(fac) => setSelectedFaculty(fac)}
+                includeUnassigned
+                unassignedLabel="Unassigned / General Lab"
+              />
+            </div>
+          )}
 
           {isEmployee && (
             <div className="p-2.5 rounded-xl bg-[#E6EFE8] border border-[#A9C7B5] text-[11px] text-[#315F50] font-medium flex items-center space-x-2">

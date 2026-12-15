@@ -1,10 +1,11 @@
 import React, { useState, useEffect } from 'react';
-import { X, Edit3, CheckCircle2, Box, Layers } from 'lucide-react';
+import { X, Edit3, CheckCircle2 } from 'lucide-react';
 import { useApp } from '../../context/AppContext';
 import { useAuth } from '../../context/AuthContext';
+import FacultySearchSelect from '../common/FacultySearchSelect';
 
 export default function EditAssetModal({ isOpen, onClose, asset }) {
-  const { categories, updateAsset, logActivity } = useApp();
+  const { categories, rooms = [], updateAsset } = useApp();
   const { registeredEmployees = [], registerEmployee, currentUser } = useAuth();
 
   const [formData, setFormData] = useState({
@@ -12,11 +13,14 @@ export default function EditAssetModal({ isOpen, onClose, asset }) {
     category: 'Engineering',
     subBranch: 'CSE',
     labRoom: '',
+    roomId: '',
     benchNumber: '',
     serialNumber: '',
     cost: '',
     status: 'Available',
+    assignedFacultyId: '',
     assignedTo: '',
+    assignedEmail: '',
     location: '',
     warrantyExpiry: ''
   });
@@ -28,11 +32,14 @@ export default function EditAssetModal({ isOpen, onClose, asset }) {
         category: asset.category || 'Engineering',
         subBranch: asset.subBranch || 'CSE',
         labRoom: asset.labRoom || '',
+        roomId: asset.roomId || '',
         benchNumber: asset.benchNumber || '',
         serialNumber: asset.serialNumber || '',
         cost: asset.cost !== undefined ? asset.cost : '',
         status: asset.status || 'Available',
+        assignedFacultyId: asset.assignedFacultyId || '',
         assignedTo: asset.assignedTo || asset.assignedUser || '',
+        assignedEmail: asset.assignedEmail || asset.employeeEmail || '',
         location: asset.location || '',
         warrantyExpiry: asset.warrantyExpiry || ''
       });
@@ -66,42 +73,52 @@ export default function EditAssetModal({ isOpen, onClose, asset }) {
   const handleSubmit = (e) => {
     e.preventDefault();
 
-    let finalAssignedTo = formData.assignedTo.trim();
+    let finalAssignedTo = (formData.assignedTo || '').trim();
+    let finalAssignedFacultyId = (formData.assignedFacultyId || '').trim();
+    let finalAssignedEmail = (formData.assignedEmail || '').trim();
     let finalStatus = formData.status;
 
-    // If status is set to Available / Unassigned, clear assigned employee
+    // If status is set to Available / Unassigned, clear assigned faculty
     if (finalStatus === 'Available' || finalStatus === 'Unassigned') {
       finalAssignedTo = '';
+      finalAssignedFacultyId = '';
+      finalAssignedEmail = '';
       finalStatus = 'Available';
-    } else if (finalStatus === 'Assigned' && !finalAssignedTo) {
-      finalAssignedTo = 'Department Faculty Pool';
     }
+
+    const matchedRoom = rooms.find(
+      r => r.name.toLowerCase() === (formData.labRoom || '').trim().toLowerCase()
+    );
 
     updateAsset(asset.id, {
       name: formData.name.trim(),
       category: formData.category,
       subBranch: formData.subBranch,
       labRoom: formData.labRoom.trim(),
+      roomId: matchedRoom?.roomId || formData.roomId || '',
       benchNumber: formData.benchNumber.trim(),
       serialNumber: formData.serialNumber.trim(),
       cost: parseFloat(formData.cost) || 0,
       status: finalStatus,
+      assignedFacultyId: finalAssignedFacultyId,
       assignedTo: finalAssignedTo,
       assignedUser: finalAssignedTo || 'Unassigned',
-      location: formData.location.trim(),
+      assignee: finalAssignedTo,
+      assignedEmail: finalAssignedEmail,
+      employeeEmail: finalAssignedEmail,
+      location: formData.location.trim() || formData.labRoom.trim(),
       warrantyExpiry: formData.warrantyExpiry
     }, currentUser?.name || 'Administrator');
 
-    // Auto-register employee if assigned to a new faculty/staff
-    if (finalAssignedTo && finalStatus === 'Assigned') {
+    // Auto-register employee login account if faculty has an email
+    if (finalAssignedTo && finalAssignedEmail && finalStatus === 'Assigned') {
       const existing = (registeredEmployees || []).find(
-        e => e.name?.toLowerCase() === finalAssignedTo.toLowerCase()
+        e => e.email?.toLowerCase() === finalAssignedEmail.toLowerCase()
       );
       if (!existing && typeof registerEmployee === 'function') {
-        const autoEmail = `${finalAssignedTo.toLowerCase().replace(/[^a-z0-9]/g, '.')}@college.edu`;
         registerEmployee({
           name: finalAssignedTo,
-          email: autoEmail,
+          email: finalAssignedEmail,
           department: formData.subBranch || formData.category || 'ISE',
           password: 'Employee@123'
         });
@@ -203,15 +220,22 @@ export default function EditAssetModal({ isOpen, onClose, asset }) {
             </div>
             <div>
               <label className="block text-xs font-bold text-[#172D27] mb-1.5">
-                Lab Room / Space
+                Room / Lab Location *
               </label>
               <input
                 type="text"
                 name="labRoom"
+                list="edit-asset-rooms-list"
                 value={formData.labRoom}
                 onChange={handleChange}
+                placeholder="Select or type room name"
                 className="w-full px-3.5 py-2.5 text-xs rounded-xl border border-[#cbdcd0] text-[#172D27] focus:border-[#315F50]"
               />
+              <datalist id="edit-asset-rooms-list">
+                {rooms.map(r => (
+                  <option key={r.id || r.name} value={r.name} />
+                ))}
+              </datalist>
             </div>
           </div>
 
@@ -265,18 +289,32 @@ export default function EditAssetModal({ isOpen, onClose, asset }) {
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <div>
               <label className="block text-xs font-bold text-[#172D27] mb-1.5">
-                Assigned Employee / User
+                Assigned Faculty Member
               </label>
-              <input
-                type="text"
-                name="assignedTo"
-                value={formData.assignedTo}
-                onChange={handleChange}
-                placeholder={formData.status === 'Available' ? 'Unassigned' : 'e.g. Vikram Naik'}
-                disabled={formData.status === 'Available'}
-                className={`w-full px-3.5 py-2.5 text-xs rounded-xl border border-[#cbdcd0] text-[#172D27] ${
-                  formData.status === 'Available' ? 'bg-slate-100 cursor-not-allowed' : ''
-                }`}
+              <FacultySearchSelect
+                valueId={formData.assignedFacultyId}
+                valueName={formData.assignedTo}
+                onChange={(fac) => {
+                  if (fac) {
+                    setFormData(prev => ({
+                      ...prev,
+                      assignedFacultyId: fac.facultyId || fac.id || '',
+                      assignedTo: fac.fullName,
+                      assignedEmail: fac.email || '',
+                      status: prev.status === 'Available' ? 'Assigned' : prev.status
+                    }));
+                  } else {
+                    setFormData(prev => ({
+                      ...prev,
+                      assignedFacultyId: '',
+                      assignedTo: '',
+                      assignedEmail: '',
+                      status: 'Available'
+                    }));
+                  }
+                }}
+                includeUnassigned
+                unassignedLabel="Unassigned"
               />
             </div>
             <div>

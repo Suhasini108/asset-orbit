@@ -17,6 +17,7 @@ import {
 } from 'lucide-react';
 import { useApp } from '../../context/AppContext';
 import { useAuth } from '../../context/AuthContext';
+import FacultySearchSelect from '../common/FacultySearchSelect';
 import confetti from 'canvas-confetti';
 
 export default function TicketDetailModal({ isOpen, onClose, ticket, onOpenLoanerModal }) {
@@ -24,6 +25,7 @@ export default function TicketDetailModal({ isOpen, onClose, ticket, onOpenLoane
   const { currentUser, isAuditor } = useAuth();
 
   const [technician, setTechnician] = useState(ticket?.assignedTechnician || 'Kiran V (Hardware Tech)');
+  const [assignedFacultyId, setAssignedFacultyId] = useState(ticket?.assignedFacultyId || '');
   const [newStatus, setNewStatus] = useState(ticket?.status || 'In Progress');
   const [checklist, setChecklist] = useState(ticket?.checklist || []);
   const [newNote, setNewNote] = useState('');
@@ -62,6 +64,8 @@ export default function TicketDetailModal({ isOpen, onClose, ticket, onOpenLoane
     updateTicketStatus(ticket.id, newStatus, {
       action,
       summary,
+      assignedTechnician: technician,
+      assignedFacultyId,
       costs: { parts: parseFloat(partsCost) || 0, labor: parseFloat(laborCost) || 0 },
       rating: newStatus === 'Resolved' || newStatus === 'Closed' ? rating : null,
       checklist
@@ -248,6 +252,23 @@ export default function TicketDetailModal({ isOpen, onClose, ticket, onOpenLoane
             <h4 className="text-xs font-bold uppercase tracking-wider text-slate-500">
               Resolution Outcome &amp; Cost Tracking
             </h4>
+
+            <div>
+              <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
+                Assigned Faculty / Maintenance Lead
+              </label>
+              <FacultySearchSelect
+                valueId={assignedFacultyId}
+                valueName={technician}
+                disabled={isAuditor}
+                onChange={(fac) => {
+                  setAssignedFacultyId(fac ? fac.facultyId : '');
+                  setTechnician(fac ? fac.fullName : '');
+                }}
+                includeUnassigned
+                unassignedLabel="Unassigned"
+              />
+            </div>
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
               <div>

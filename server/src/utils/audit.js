@@ -1,3 +1,4 @@
+import mongoose from "mongoose";
 import AuditLog from "../models/AuditLog.js";
 
 export async function writeAudit({ 
@@ -12,6 +13,7 @@ export async function writeAudit({
   details = "" 
 }) {
   try {
+    if (mongoose.connection.readyState !== 1) return;
     await AuditLog.create({ 
       action, 
       entityType, 

@@ -1,6 +1,7 @@
 import { Router } from "express";
 import mongoose from "mongoose";
 import Asset from "../models/Asset.js";
+import Faculty from "../models/Faculty.js";
 import { asyncHandler } from "../utils/asyncHandler.js";
 import { writeAudit } from "../utils/audit.js";
 import { authenticateToken, requireRole, optionalAuth } from "../middleware/auth.js";
@@ -8,16 +9,39 @@ import syncStore from "../syncStore.js";
 
 const router = Router();
 
+async function resolveFacultyAssignment(payload = {}) {
+  const facId = String(payload.assignedFacultyId || payload.facultyId || "").trim();
+  const rawName = String(payload.assignee || payload.assignedTo || payload.assignedUser || payload.employeeName || "").trim();
+  let fac = null;
+
+  if (mongoose.connection.readyState === 1 && (facId || rawName)) {
+    try {
+      if (facId) {
+        fac = await Faculty.findOne({ facultyId: facId }).lean();
+      } else if (rawName && rawName.toLowerCase() !== "unassigned") {
+        fac = await Faculty.findOne({ normalizedName: rawName.replace(/\s+/g, " ").toLowerCase() }).lean();
+      }
+    } catch (e) {}
+  }
+
+  if (!fac) {
+    if (facId) fac = syncStore.getFacultyById(facId);
+    else if (rawName && rawName.toLowerCase() !== "unassigned") fac = syncStore.findFacultyByName(rawName);
+  }
+
+  return fac;
+}
+
 /**
  * GET /api/assets
  * Lists assets. Strictly scopes Employee role to only their assigned equipment.
  */
 router.get("/", authenticateToken, asyncHandler(async (req, res) => {
-  const { search = "", status = "", department = "", type = "", category = "", condition = "" } = req.query;
+  const { search = "", status = "", department = "", type = "", category = "", condition = "", room = "", facultyId = "" } = req.query;
 
   // If MongoDB is not connected (e.g. serverless without external Mongo cluster), use syncStore
   if (mongoose.connection.readyState !== 1) {
-    const assets = syncStore.getAssets(req.user, { search, status, department, type, category, condition });
+    const assets = syncStore.getAssets(req.user, { search, status, department, type, category, condition, room, facultyId });
     return res.json({ success: true, count: assets.length, data: assets });
   }
 
@@ -28,14 +52,24 @@ router.get("/", authenticateToken, asyncHandler(async (req, res) => {
     if (type) filter.type = type;
     if (category) filter.category = category;
     if (condition) filter.condition = condition;
+    if (facultyId) filter.assignedFacultyId = facultyId;
+    if (room) {
+      const rxRoom = new RegExp(`^${String(room).trim().replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}$`, "i");
+      filter.$and = [...(filter.$and || []), { $or: [{ labRoom: rxRoom }, { roomId: room }, { location: rxRoom }] }];
+    }
 
     // STRICT EMPLOYEE DATA ISOLATION (Server-Side Enforced)
     if (req.user.role === "Employee") {
       const userConditions = [
         { assignee: req.user.name },
         { assignedUser: req.user.name },
-        { employeeEmail: req.user.email }
+        { assignedTo: req.user.name },
+        { employeeEmail: req.user.email },
+        { assignedEmail: req.user.email }
       ];
+      if (req.user.facultyId) {
+        userConditions.push({ assignedFacultyId: req.user.facultyId });
+      }
       filter.$or = userConditions;
     }
 
@@ -51,12 +85,17 @@ router.get("/", authenticateToken, asyncHandler(async (req, res) => {
           { modelNumber: rx },
           { location: rx },
           { labRoom: rx },
-          { benchNumber: rx }
+          { benchNumber: rx },
+          { assignedTo: rx },
+          { assignedUser: rx },
+          { assignee: rx }
         ]
       };
       if (filter.$or) {
-        filter.$and = [{ $or: filter.$or }, searchClause];
+        filter.$and = [...(filter.$and || []), { $or: filter.$or }, searchClause];
         delete filter.$or;
+      } else if (filter.$and) {
+        filter.$and.push(searchClause);
       } else {
         filter.$or = searchClause.$or;
       }
@@ -66,7 +105,7 @@ router.get("/", authenticateToken, asyncHandler(async (req, res) => {
     return res.json({ success: true, count: assets.length, data: assets });
   } catch (err) {
     // Fallback to syncStore
-    const assets = syncStore.getAssets(req.user, { search, status, department, type, category, condition });
+    const assets = syncStore.getAssets(req.user, { search, status, department, type, category, condition, room, facultyId });
     return res.json({ success: true, count: assets.length, data: assets });
   }
 }));
@@ -154,7 +193,7 @@ router.get("/:id", authenticateToken, asyncHandler(async (req, res) => {
  * Create new asset (Admin & IT Manager only)
  */
 router.post("/", authenticateToken, requireRole(["Admin", "IT Manager"]), asyncHandler(async (req, res) => {
-  const payload = req.body;
+  const payload = { ...req.body };
   if (!payload.id && !payload.tag) {
     payload.id = `AST-${Date.now().toString().slice(-6)}`;
     payload.tag = payload.id;
@@ -165,6 +204,25 @@ router.post("/", authenticateToken, requireRole(["Admin", "IT Manager"]), asyncH
   }
   payload.value = payload.value || payload.cost || 0;
   payload.cost = payload.value;
+
+  const matchedFac = await resolveFacultyAssignment(payload);
+  if (matchedFac) {
+    payload.assignedFacultyId = matchedFac.facultyId;
+    payload.assignedTo = matchedFac.fullName;
+    payload.assignedUser = matchedFac.fullName;
+    payload.assignee = matchedFac.fullName;
+    if (matchedFac.email) {
+      payload.assignedEmail = matchedFac.email;
+      payload.employeeEmail = matchedFac.email;
+    }
+    if (!payload.status || payload.status === "Available") {
+      payload.status = "Assigned";
+    }
+  } else if (payload.status === "Available" || payload.status === "Unassigned") {
+    payload.assignedFacultyId = "";
+    payload.assignedTo = "";
+    payload.assignee = "";
+  }
 
   // Always register in syncStore
   syncStore.applyMutation({
@@ -200,10 +258,34 @@ router.post("/", authenticateToken, requireRole(["Admin", "IT Manager"]), asyncH
  * Update asset (Admin & IT Manager only)
  */
 router.put("/:id", authenticateToken, requireRole(["Admin", "IT Manager"]), asyncHandler(async (req, res) => {
+  const updates = { ...req.body };
+  if (updates.status === "Available" || updates.status === "Unassigned" || updates.assignedFacultyId === "") {
+    if (updates.status === "Available" || updates.status === "Unassigned") {
+      updates.assignedFacultyId = "";
+      updates.assignedTo = "";
+      updates.assignedUser = "Unassigned";
+      updates.assignee = "";
+      updates.assignedEmail = "";
+      updates.employeeEmail = "";
+    }
+  } else if (updates.assignedFacultyId) {
+    const matchedFac = await resolveFacultyAssignment(updates);
+    if (matchedFac) {
+      updates.assignedFacultyId = matchedFac.facultyId;
+      updates.assignedTo = matchedFac.fullName;
+      updates.assignedUser = matchedFac.fullName;
+      updates.assignee = matchedFac.fullName;
+      if (matchedFac.email) {
+        updates.assignedEmail = matchedFac.email;
+        updates.employeeEmail = matchedFac.email;
+      }
+    }
+  }
+
   // Update in syncStore
   syncStore.applyMutation({
     type: "ASSET_UPDATE",
-    payload: { id: req.params.id, updates: req.body },
+    payload: { id: req.params.id, updates },
     actor: req.user.name,
     role: req.user.role
   });
@@ -216,7 +298,7 @@ router.put("/:id", authenticateToken, requireRole(["Admin", "IT Manager"]), asyn
         ? await Asset.findById(req.params.id) 
         : await Asset.findOne({ $or: [{ tag: req.params.id }, { id: req.params.id }] });
       if (existing) {
-        Object.assign(existing, req.body);
+        Object.assign(existing, updates);
         await existing.save();
       }
     } catch (e) {}
@@ -283,12 +365,14 @@ router.delete("/:id", authenticateToken, requireRole(["Admin"]), asyncHandler(as
  */
 router.post("/:id/assign", authenticateToken, requireRole(["Admin", "IT Manager"]), asyncHandler(async (req, res) => {
   const targetId = req.params.id;
-  const assignee = req.body.assignee || req.body.employeeName || req.body.assignedTo;
-  const employeeEmail = req.body.employeeEmail || req.body.assignedEmail || "";
+  const matchedFac = await resolveFacultyAssignment(req.body);
+  const facultyId = matchedFac?.facultyId || String(req.body.assignedFacultyId || req.body.facultyId || "").trim();
+  const assignee = matchedFac?.fullName || req.body.assignee || req.body.employeeName || req.body.assignedTo || "";
+  const employeeEmail = req.body.employeeEmail || req.body.assignedEmail || matchedFac?.email || "";
   const location = req.body.location || req.body.deskLocation || "";
 
-  if (!assignee?.trim()) {
-    return res.status(400).json({ success: false, message: "Assignee name is required." });
+  if (!assignee?.trim() && !facultyId) {
+    return res.status(400).json({ success: false, message: "Faculty / Assignee selection is required." });
   }
 
   // Apply assignment directly to syncStore
@@ -296,9 +380,12 @@ router.post("/:id/assign", authenticateToken, requireRole(["Admin", "IT Manager"
     type: "ASSET_ASSIGN",
     payload: {
       id: targetId,
+      assignedFacultyId: facultyId,
       assignee: assignee.trim(),
       employeeEmail: employeeEmail.trim().toLowerCase(),
       location: location.trim(),
+      labRoom: req.body.labRoom || "",
+      roomId: req.body.roomId,
       notes: req.body.notes || ""
     },
     actor: req.user.name,
@@ -313,10 +400,16 @@ router.post("/:id/assign", authenticateToken, requireRole(["Admin", "IT Manager"
         : await Asset.findOne({ $or: [{ tag: targetId }, { id: targetId }] });
       if (asset) {
         asset.status = "Assigned";
+        if (facultyId) asset.assignedFacultyId = facultyId;
         asset.assignee = assignee.trim();
+        asset.assignedTo = assignee.trim();
         asset.assignedUser = assignee.trim();
-        if (employeeEmail) asset.employeeEmail = employeeEmail.trim().toLowerCase();
+        if (employeeEmail) {
+          asset.employeeEmail = employeeEmail.trim().toLowerCase();
+          asset.assignedEmail = employeeEmail.trim().toLowerCase();
+        }
         if (location) asset.location = location;
+        if (req.body.labRoom) asset.labRoom = req.body.labRoom;
         await asset.save();
       }
     } catch (e) {}

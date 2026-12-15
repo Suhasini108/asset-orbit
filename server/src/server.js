@@ -12,9 +12,12 @@ import ticketRoutes from "./routes/tickets.js";
 import vendorRoutes from "./routes/vendors.js";
 import featureRoutes from "./routes/features.js";
 import notificationRoutes from "./routes/notifications.js";
+import facultyRoutes, { ensureFacultySeeded } from "./routes/faculty.js";
+import roomRoutes from "./routes/rooms.js";
 import { authenticateToken, requireRole } from "./middleware/auth.js";
 import { seedDemoData } from "./seedData.js";
 import syncStore from "./syncStore.js";
+import { getStorageStatus } from "./utils/cloudStorage.js";
 
 const app = express();
 const PORT = process.env.PORT || 5000;
@@ -26,7 +29,7 @@ app.use(cors({
   methods: ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
   allowedHeaders: ["Content-Type", "Authorization", "X-Requested-With"]
 }));
-app.use(express.json({ limit: "5mb" }));
+app.use(express.json({ limit: "10mb" }));
 
 if (process.env.NODE_ENV !== "production") {
   app.use(morgan("dev"));
@@ -34,27 +37,43 @@ if (process.env.NODE_ENV !== "production") {
 
 // Database Connection Helper with Serverless Connection Caching
 let cachedDb = null;
+let connectingPromise = null;
+let dbUnavailable = false;
 export async function connectToDatabase() {
   if (cachedDb && mongoose.connection.readyState === 1) {
     return cachedDb;
   }
   const isVercel = Boolean(process.env.VERCEL || process.env.VERCEL_ENV);
   if (isVercel && !process.env.MONGODB_URI) {
-    // In serverless environment without explicit remote Mongo URI, do not stall on 127.0.0.1
     return null;
+  }
+  if (dbUnavailable && !process.env.MONGODB_URI) {
+    return null;
+  }
+  if (connectingPromise) {
+    return connectingPromise;
   }
   const uri = process.env.MONGODB_URI || "mongodb://127.0.0.1:27017/enterprise_assets_manager";
-  try {
-    cachedDb = await mongoose.connect(uri, {
+  connectingPromise = mongoose
+    .connect(uri, {
       bufferCommands: false,
       serverSelectionTimeoutMS: 2000
+    })
+    .then(async (db) => {
+      cachedDb = db;
+      console.log("✓ MongoDB connected successfully");
+      await ensureFacultySeeded().catch(() => {});
+      return cachedDb;
+    })
+    .catch((err) => {
+      dbUnavailable = true;
+      console.warn("MongoDB connection notice:", err.message);
+      return null;
+    })
+    .finally(() => {
+      connectingPromise = null;
     });
-    console.log("✓ MongoDB connected successfully");
-    return cachedDb;
-  } catch (err) {
-    console.warn("MongoDB connection notice:", err.message);
-    return null;
-  }
+  return connectingPromise;
 }
 
 // Auto-invoke connection for incoming requests
@@ -72,6 +91,8 @@ app.get("/api/health", (_req, res) => {
     success: true,
     service: "AssetOrbit Enterprise API",
     database: isConnected ? "connected" : "disconnected",
+    databaseConfigured: Boolean(process.env.MONGODB_URI),
+    imageStorage: getStorageStatus(),
     timestamp: new Date().toISOString(),
     environment: process.env.NODE_ENV || "development"
   });
@@ -113,6 +134,8 @@ app.use("/api/tickets", ticketRoutes);
 app.use("/api/vendors", vendorRoutes);
 app.use("/api/features", featureRoutes);
 app.use("/api/notifications", notificationRoutes);
+app.use("/api/faculty", facultyRoutes);
+app.use("/api/rooms", roomRoutes);
 
 // Protected Database Seed Endpoint (Admin Only)
 app.post("/api/demo/seed", authenticateToken, requireRole(["Admin"]), async (req, res, next) => {
@@ -145,11 +168,16 @@ app.use((err, _req, res, _next) => {
   if (err.name === "CastError") {
     return res.status(400).json({ success: false, message: "Invalid ID format provided." });
   }
-  res.status(err.status || 500).json({ success: false, message: err.message || "Internal server error" });
+  res.status(err.status || 500).json({
+    success: false,
+    message: err.message || "Internal server error",
+    ...(err.code ? { code: err.code } : {}),
+    ...(err.requiredEnv ? { requiredEnv: err.requiredEnv } : {})
+  });
 });
 
-// Start local listener only when executed directly (not inside Vercel serverless)
-if (process.env.VERCEL !== "1" && !process.env.VERCEL_ENV) {
+// Start local listener only when executed directly (not inside Vercel serverless or test harness)
+if (process.env.VERCEL !== "1" && !process.env.VERCEL_ENV && process.env.ASSETORBIT_NO_LISTEN !== "1") {
   connectToDatabase().finally(() => {
     app.listen(PORT, "0.0.0.0", () => {
       console.log(`✓ AssetOrbit API listening on http://localhost:${PORT}`);

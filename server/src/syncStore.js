@@ -1,7 +1,9 @@
 import fs from "fs";
 import os from "os";
 import path from "path";
+import crypto from "crypto";
 import { INITIAL_ASSETS, INITIAL_SUBSCRIPTIONS } from "../../src/data/collegeSampleData.js";
+import { PRELOADED_FACULTY } from "./data/facultySeed.js";
 
 const TMP_FILE = path.join(os.tmpdir(), "assetorbit_sync_state.json");
 
@@ -74,14 +76,17 @@ const DEFAULT_PRESET_EMPLOYEES = [
   },
   {
     id: "USR-EMP-ISE-04",
-    name: "JDP sir",
+    facultyId: "FAC-0003",
+    name: "Dr. Jagadeesh D Pujari",
+    aliases: ["JDP sir", "Jagadish Pujari", "Dr. Jagadeesh Pujari"],
     email: "jdp.sir@college.edu",
     password: "Employee@123",
     department: "ISE",
     category: "Engineering",
     subBranch: "ISE",
     role: "Employee",
-    title: "Senior Faculty (ISE Department)",
+    title: "HOD & Professor",
+    photoUrl: "/faculty/dr-jagadeesh-pujari.jpg",
     avatar: "J",
     permissions: ["tickets:create", "assets:view_assigned", "loaners:request"]
   },
@@ -224,10 +229,42 @@ class SyncStore {
       subscriptions: JSON.parse(JSON.stringify(INITIAL_SUBSCRIPTIONS)),
       tickets: [],
       registeredEmployees: JSON.parse(JSON.stringify(DEFAULT_PRESET_EMPLOYEES)),
+      faculty: JSON.parse(JSON.stringify(PRELOADED_FACULTY)),
+      rooms: [],
       lastModified: Date.now(),
       version: 1
     };
     this.loadFromDisk();
+  }
+
+  dedupeFacultyList(list = []) {
+    const byName = new Map();
+    const byId = new Map();
+    const result = [];
+    for (const item of list) {
+      if (!item || !item.fullName) continue;
+      const norm = item.fullName.trim().replace(/\s+/g, " ").toLowerCase();
+      const fid = item.facultyId || item.id || "";
+      if (byName.has(norm) || (fid && byId.has(fid))) continue;
+      const normalized = {
+        ...item,
+        id: fid || `FAC-${crypto.randomUUID().slice(0, 8).toUpperCase()}`,
+        facultyId: fid || `FAC-${crypto.randomUUID().slice(0, 8).toUpperCase()}`,
+        fullName: item.fullName.trim().replace(/\s+/g, " "),
+        normalizedName: norm,
+        department: item.department || "",
+        designation: item.designation || "",
+        email: (item.email || "").trim().toLowerCase(),
+        photoUrl: item.photoUrl || "",
+        photoPublicId: item.photoPublicId || "",
+        isActive: item.isActive !== false
+      };
+      normalized.id = normalized.facultyId;
+      byName.set(norm, true);
+      byId.set(normalized.facultyId, true);
+      result.push(normalized);
+    }
+    return result;
   }
 
   loadFromDisk() {
@@ -236,25 +273,36 @@ class SyncStore {
         const raw = fs.readFileSync(TMP_FILE, "utf8");
         const parsed = JSON.parse(raw);
         if (parsed && Array.isArray(parsed.assets)) {
-          // Merge any newly introduced canonical assets (e.g. AST-ISE-040) if not present
           const existingIds = new Set(parsed.assets.map(a => a.id));
           const missing = INITIAL_ASSETS.filter(a => !existingIds.has(a.id));
           const mergedAssets = [...parsed.assets, ...missing];
 
-          // Merge any newly introduced preset employees (e.g. Arathi Nayak) if not present
           const existingEmps = new Set((parsed.registeredEmployees || []).map(e => (e.email || "").toLowerCase()));
           const missingEmps = DEFAULT_PRESET_EMPLOYEES.filter(e => !existingEmps.has((e.email || "").toLowerCase()));
-          const mergedEmps = [...(parsed.registeredEmployees || []), ...missingEmps];
+          const mergedEmps = [...(parsed.registeredEmployees || []), ...missingEmps].map(emp => {
+            if ((emp.email || "").toLowerCase() === "jdp.sir@college.edu") {
+              const canon = DEFAULT_PRESET_EMPLOYEES.find(d => d.email === "jdp.sir@college.edu");
+              return { ...emp, ...canon };
+            }
+            return emp;
+          });
+
+          const rawFaculty = Array.isArray(parsed.faculty) ? parsed.faculty : [];
+          const existingFacNames = new Set(rawFaculty.map(f => (f.fullName || "").trim().replace(/\s+/g, " ").toLowerCase()));
+          const missingFac = PRELOADED_FACULTY.filter(f => !existingFacNames.has(f.normalizedName));
+          const mergedFaculty = this.dedupeFacultyList([...rawFaculty, ...missingFac]);
 
           this.state = {
             assets: mergedAssets,
             subscriptions: Array.isArray(parsed.subscriptions) ? parsed.subscriptions : this.state.subscriptions,
             tickets: Array.isArray(parsed.tickets) ? parsed.tickets : this.state.tickets,
             registeredEmployees: mergedEmps,
+            faculty: mergedFaculty,
+            rooms: Array.isArray(parsed.rooms) ? parsed.rooms : [],
             lastModified: parsed.lastModified || Date.now(),
             version: parsed.version || 1
           };
-          console.log(`[SyncStore] Loaded ${this.state.assets.length} assets from disk cache.`);
+          console.log(`[SyncStore] Loaded ${this.state.assets.length} assets & ${this.state.faculty.length} faculty from disk cache.`);
         }
       }
     } catch (e) {
@@ -291,6 +339,8 @@ class SyncStore {
       subscriptions: this.state.subscriptions,
       tickets: this.state.tickets,
       registeredEmployees: this.state.registeredEmployees,
+      faculty: this.state.faculty,
+      rooms: this.getRoomsWithCounts(),
       lastModified: this.state.lastModified,
       version: this.state.version
     };
@@ -310,19 +360,29 @@ class SyncStore {
 
       case "ASSET_ASSIGN": {
         const targetId = String(payload.id || payload.tag || "");
-        const assignee = (payload.assignee || payload.employeeName || payload.assignedTo || "").trim();
-        const email = (payload.employeeEmail || payload.assignedEmail || "").trim().toLowerCase();
+        const facultyId = String(payload.assignedFacultyId || payload.facultyId || "").trim();
+        let facultyRecord = facultyId ? this.getFacultyById(facultyId) : null;
+        if (!facultyRecord && payload.assignee) {
+          facultyRecord = this.findFacultyByName(payload.assignee);
+        }
+
+        const assignee = (facultyRecord?.fullName || payload.assignee || payload.employeeName || payload.assignedTo || "").trim();
+        const email = (payload.employeeEmail || payload.assignedEmail || facultyRecord?.email || "").trim().toLowerCase();
         const location = payload.location || payload.deskLocation || "";
+        const resolvedFacultyId = facultyRecord?.facultyId || facultyId || "";
 
         this.state.assets = this.state.assets.map(a => {
           if (a.id === targetId || a.tag === targetId) {
             return {
               ...a,
               status: "Assigned",
+              assignedFacultyId: resolvedFacultyId,
               assignedTo: assignee || a.assignedTo,
               assignedUser: assignee || a.assignedUser,
-              assignedEmail: email || a.assignedEmail,
-              employeeEmail: email || a.employeeEmail,
+              assignedEmail: email || a.assignedEmail || "",
+              employeeEmail: email || a.employeeEmail || "",
+              labRoom: payload.labRoom || a.labRoom || "",
+              roomId: payload.roomId !== undefined ? payload.roomId : (a.roomId || ""),
               location: location || a.location || a.labRoom,
               timeline: [
                 ...(a.timeline || []),
@@ -337,20 +397,22 @@ class SyncStore {
           return a;
         });
 
-        // Ensure assigned employee exists in registered employees
+        // Ensure assigned employee exists in registered employees if email present
         if (assignee && email) {
           const exists = this.state.registeredEmployees.some(e => e.email.toLowerCase() === email);
           if (!exists) {
             this.state.registeredEmployees.push({
               id: `USR-EMP-${Date.now().toString().slice(-4)}`,
+              facultyId: resolvedFacultyId,
               name: assignee,
               email: email,
               password: "Employee@123",
-              department: payload.department || "General",
+              department: payload.department || facultyRecord?.department || "General",
               category: "Engineering",
-              subBranch: payload.department || "General",
+              subBranch: payload.department || facultyRecord?.department || "General",
               role: "Employee",
-              title: "Faculty / Staff Member",
+              title: facultyRecord?.designation || "Faculty / Staff Member",
+              photoUrl: facultyRecord?.photoUrl || "",
               avatar: assignee.charAt(0).toUpperCase() || "E",
               permissions: ["tickets:create", "assets:view_assigned", "loaners:request"]
             });
@@ -368,6 +430,7 @@ class SyncStore {
             return {
               ...a,
               status: "Available",
+              assignedFacultyId: "",
               assignedTo: "",
               assignedUser: "Unassigned",
               assignedEmail: "",
@@ -391,7 +454,6 @@ class SyncStore {
       case "ASSET_ADD": {
         const newItems = Array.isArray(payload.assets) ? payload.assets : (payload.asset ? [payload.asset] : []);
         if (newItems.length > 0) {
-          // Prevent duplicates by id
           const existingIds = new Set(this.state.assets.map(a => a.id));
           const toAdd = newItems.filter(item => !existingIds.has(item.id));
           this.state.assets = [...toAdd, ...this.state.assets];
@@ -410,6 +472,143 @@ class SyncStore {
           return a;
         });
         this.touch();
+        break;
+      }
+
+      case "FACULTY_ADD": {
+        const fac = payload.faculty || payload;
+        const cleanName = (fac.fullName || "").trim().replace(/\s+/g, " ");
+        if (!cleanName) break;
+        const norm = cleanName.toLowerCase();
+        const dup = this.state.faculty.some(f => f.normalizedName === norm);
+        if (!dup) {
+          const fid = (fac.facultyId || "").trim() || `FAC-${crypto.randomUUID().slice(0, 8).toUpperCase()}`;
+          const newRecord = {
+            id: fid,
+            facultyId: fid,
+            fullName: cleanName,
+            normalizedName: norm,
+            department: (fac.department || "").trim(),
+            designation: (fac.designation || "").trim(),
+            email: (fac.email || "").trim().toLowerCase(),
+            photoUrl: fac.photoUrl || "",
+            photoPublicId: fac.photoPublicId || "",
+            isActive: fac.isActive !== false
+          };
+          this.state.faculty = [newRecord, ...this.state.faculty];
+          this.touch();
+        }
+        break;
+      }
+
+      case "FACULTY_UPDATE": {
+        const targetId = String(payload.facultyId || payload.id || "");
+        const updates = payload.updates || payload;
+        let updatedFaculty = null;
+        this.state.faculty = this.state.faculty.map(f => {
+          if (f.facultyId === targetId || f.id === targetId) {
+            const nextName = updates.fullName !== undefined ? updates.fullName.trim().replace(/\s+/g, " ") : f.fullName;
+            updatedFaculty = {
+              ...f,
+              ...updates,
+              fullName: nextName,
+              normalizedName: nextName.toLowerCase()
+            };
+            return updatedFaculty;
+          }
+          return f;
+        });
+        // Keep linked assets' display name/email aligned when faculty profile changes
+        if (updatedFaculty) {
+          this.state.assets = this.state.assets.map(a => {
+            if (a.assignedFacultyId === updatedFaculty.facultyId) {
+              return {
+                ...a,
+                assignedTo: updatedFaculty.fullName,
+                assignedUser: updatedFaculty.fullName,
+                assignedEmail: updatedFaculty.email || a.assignedEmail || "",
+                employeeEmail: updatedFaculty.email || a.employeeEmail || ""
+              };
+            }
+            return a;
+          });
+        }
+        this.touch();
+        break;
+      }
+
+      case "FACULTY_DELETE": {
+        const targetId = String(payload.facultyId || payload.id || "");
+        if (targetId) {
+          this.state.faculty = this.state.faculty.filter(f => f.facultyId !== targetId && f.id !== targetId);
+          this.touch();
+        }
+        break;
+      }
+
+      case "ROOM_ADD": {
+        const room = payload.room || payload;
+        const cleanName = (room.name || "").trim().replace(/\s+/g, " ");
+        if (!cleanName) break;
+        const norm = cleanName.toLowerCase();
+        const exists = (this.state.rooms || []).some(r => r.normalizedName === norm);
+        if (!exists) {
+          const rid = (room.roomId || "").trim() || `ROOM-${crypto.randomUUID().slice(0, 8).toUpperCase()}`;
+          this.state.rooms = [
+            ...(this.state.rooms || []),
+            {
+              id: rid,
+              roomId: rid,
+              name: cleanName,
+              normalizedName: norm,
+              building: (room.building || "").trim(),
+              department: (room.department || "").trim(),
+              capacity: room.capacity !== undefined && room.capacity !== "" ? Number(room.capacity) : null,
+              isActive: room.isActive !== false
+            }
+          ];
+          this.touch();
+        }
+        break;
+      }
+
+      case "ROOM_UPDATE": {
+        const targetId = String(payload.roomId || payload.id || "");
+        const updates = payload.updates || payload;
+        let oldName = "";
+        let newName = "";
+        this.state.rooms = (this.state.rooms || []).map(r => {
+          if (r.roomId === targetId || r.id === targetId) {
+            oldName = r.name;
+            newName = updates.name !== undefined ? updates.name.trim().replace(/\s+/g, " ") : r.name;
+            return {
+              ...r,
+              ...updates,
+              name: newName,
+              normalizedName: newName.toLowerCase()
+            };
+          }
+          return r;
+        });
+        if (oldName && newName && oldName !== newName) {
+          this.state.assets = this.state.assets.map(a => {
+            if (a.roomId === targetId || (a.labRoom && a.labRoom.trim().toLowerCase() === oldName.toLowerCase())) {
+              return { ...a, labRoom: newName, roomId: targetId };
+            }
+            return a;
+          });
+        }
+        this.touch();
+        break;
+      }
+
+      case "ROOM_DELETE": {
+        const targetId = String(payload.roomId || payload.id || "");
+        if (targetId) {
+          this.state.rooms = (this.state.rooms || []).filter(r => r.roomId !== targetId && r.id !== targetId);
+          this.state.assets = this.state.assets.map(a => (a.roomId === targetId ? { ...a, roomId: "" } : a));
+          this.touch();
+        }
         break;
       }
 
@@ -465,6 +664,12 @@ class SyncStore {
         if (Array.isArray(payload.registeredEmployees)) {
           this.state.registeredEmployees = payload.registeredEmployees;
         }
+        if (Array.isArray(payload.faculty)) {
+          this.state.faculty = this.dedupeFacultyList(payload.faculty);
+        }
+        if (Array.isArray(payload.rooms)) {
+          this.state.rooms = payload.rooms;
+        }
         this.touch();
         break;
       }
@@ -480,6 +685,71 @@ class SyncStore {
     };
   }
 
+  // --- FACULTY HELPERS FOR REST ROUTES ---
+  getFaculty() {
+    return this.state.faculty || [];
+  }
+
+  getFacultyById(id) {
+    const target = String(id || "").toLowerCase().trim();
+    return (this.state.faculty || []).find(
+      f => f.facultyId?.toLowerCase() === target || f.id?.toLowerCase() === target
+    ) || null;
+  }
+
+  findFacultyByName(name) {
+    const clean = String(name || "").trim().replace(/\s+/g, " ").toLowerCase();
+    if (!clean) return null;
+    return (this.state.faculty || []).find(f => {
+      if (f.normalizedName === clean) return true;
+      if (Array.isArray(f.aliases)) {
+        return f.aliases.some(al => al.toLowerCase() === clean);
+      }
+      return false;
+    }) || null;
+  }
+
+  // --- ROOM HELPERS FOR REST ROUTES ---
+  getRoomsWithCounts() {
+    const roomMap = new Map();
+
+    // 1. Add managed rooms created/stored in DB/store
+    for (const r of this.state.rooms || []) {
+      const key = (r.name || "").trim().replace(/\s+/g, " ").toLowerCase();
+      if (!key) continue;
+      roomMap.set(key, {
+        ...r,
+        id: r.roomId || r.id,
+        assetCount: 0
+      });
+    }
+
+    // 2. Count assets dynamically per room (including rooms directly present on assets)
+    for (const asset of this.state.assets || []) {
+      const rawRoom = (asset.labRoom || asset.roomName || asset.location || "").trim().replace(/\s+/g, " ");
+      if (!rawRoom) continue;
+      const key = rawRoom.toLowerCase();
+      if (!roomMap.has(key)) {
+        roomMap.set(key, {
+          id: asset.roomId || `ROOM-AUTO-${Buffer.from(key).toString("hex").slice(0, 8).toUpperCase()}`,
+          roomId: asset.roomId || "",
+          name: rawRoom,
+          normalizedName: key,
+          building: "",
+          department: asset.subBranch || asset.department || "",
+          capacity: null,
+          isActive: true,
+          derivedFromAssets: true,
+          assetCount: 0
+        });
+      }
+      const entry = roomMap.get(key);
+      entry.assetCount += 1;
+    }
+
+    return Array.from(roomMap.values()).sort((a, b) => a.name.localeCompare(b.name));
+  }
+
   // --- ASSET HELPERS FOR REST ROUTES ---
   getAssets(user = null, filter = {}) {
     let list = [...this.state.assets];
@@ -488,26 +758,32 @@ class SyncStore {
     if (user && user.role === "Employee") {
       const uName = (user.name || "").toLowerCase().trim();
       const uEmail = (user.email || "").toLowerCase().trim();
+      const uFacultyId = (user.facultyId || "").toLowerCase().trim();
+      const uAliases = Array.isArray(user.aliases) ? user.aliases.map(a => a.toLowerCase().trim()) : [];
+      const namesToMatch = [uName, ...uAliases].filter(Boolean);
+
       list = list.filter(a => {
         if (a.status !== "Assigned") return false;
         const aTo = (a.assignedTo || a.assignee || "").toLowerCase().trim();
         const aUser = (a.assignedUser || "").toLowerCase().trim();
         const aEmail = (a.assignedEmail || a.employeeEmail || "").toLowerCase().trim();
-        const firstNameU = uName ? uName.split(" ")[0] : "";
-        const firstNameA = (aTo || aUser) ? (aTo || aUser).split(" ")[0] : "";
+        const aFacId = (a.assignedFacultyId || "").toLowerCase().trim();
 
+        const matchesFacId = Boolean(uFacultyId && aFacId === uFacultyId);
         const matchesEmail = Boolean(uEmail && aEmail === uEmail);
-        const matchesName = Boolean(
-          uName && (
-            aTo === uName ||
-            aUser === uName ||
-            (aTo && aTo !== "unassigned" && (aTo.includes(uName) || uName.includes(aTo))) ||
-            (aUser && aUser !== "unassigned" && (aUser.includes(uName) || uName.includes(aUser))) ||
+        const matchesName = namesToMatch.some(n => {
+          const firstNameU = n.split(" ")[0] || "";
+          const firstNameA = (aTo || aUser) ? (aTo || aUser).split(" ")[0] : "";
+          return (
+            aTo === n ||
+            aUser === n ||
+            (aTo && aTo !== "unassigned" && (aTo.includes(n) || n.includes(aTo))) ||
+            (aUser && aUser !== "unassigned" && (aUser.includes(n) || n.includes(aUser))) ||
             (firstNameU.length > 2 && firstNameU === firstNameA)
-          )
-        );
+          );
+        });
 
-        return matchesEmail || matchesName;
+        return matchesFacId || matchesEmail || matchesName;
       });
     }
 
@@ -517,6 +793,18 @@ class SyncStore {
     if (filter.department) {
       list = list.filter(a => (a.department || a.subBranch)?.toLowerCase() === filter.department.toLowerCase());
     }
+    if (filter.room) {
+      const rKey = filter.room.trim().replace(/\s+/g, " ").toLowerCase();
+      list = list.filter(a => {
+        const aRoom = (a.labRoom || a.roomName || a.location || "").trim().replace(/\s+/g, " ").toLowerCase();
+        const aRoomId = (a.roomId || "").toLowerCase();
+        return aRoom === rKey || aRoomId === rKey;
+      });
+    }
+    if (filter.facultyId) {
+      const fid = filter.facultyId.toLowerCase().trim();
+      list = list.filter(a => (a.assignedFacultyId || "").toLowerCase() === fid);
+    }
     if (filter.search) {
       const q = filter.search.toLowerCase().trim();
       list = list.filter(a =>
@@ -525,6 +813,8 @@ class SyncStore {
         a.tag?.toLowerCase().includes(q) ||
         a.serialNumber?.toLowerCase().includes(q) ||
         a.assignedTo?.toLowerCase().includes(q) ||
+        a.assignedUser?.toLowerCase().includes(q) ||
+        a.category?.toLowerCase().includes(q) ||
         a.location?.toLowerCase().includes(q) ||
         a.labRoom?.toLowerCase().includes(q)
       );

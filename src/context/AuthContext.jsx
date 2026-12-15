@@ -135,14 +135,17 @@ export const DEFAULT_EMPLOYEES = [
   },
   {
     id: 'USR-EMP-ISE-04',
-    name: 'JDP sir',
+    facultyId: 'FAC-0003',
+    name: 'Dr. Jagadeesh D Pujari',
+    aliases: ['JDP sir', 'Jagadish Pujari', 'Dr. Jagadeesh Pujari'],
     email: 'jdp.sir@college.edu',
     password: 'Employee@123',
     department: 'ISE',
     category: 'Engineering',
     subBranch: 'ISE',
     role: 'Employee',
-    title: 'Senior Faculty (ISE Department)',
+    title: 'HOD & Professor',
+    photoUrl: '/faculty/dr-jagadeesh-pujari.jpg',
     avatar: 'J',
     permissions: ['tickets:create', 'assets:view_assigned', 'loaners:request']
   },
@@ -552,13 +555,20 @@ export function AuthProvider({ children }) {
         list = JSON.parse(saved);
       } catch (e) {}
     }
-    // Normalize and auto-repair category and subBranch
-    list = (list || []).map(emp => ({
-      ...emp,
-      category: emp.category || getCategoryForDept(emp.department || emp.subBranch),
-      subBranch: emp.subBranch || emp.department || 'CSE',
-      department: emp.department || emp.subBranch || 'CSE'
-    }));
+    // Normalize and auto-repair category, subBranch, and canonical JDP sir faculty linkage
+    list = (list || []).map(emp => {
+      const normalized = {
+        ...emp,
+        category: emp.category || getCategoryForDept(emp.department || emp.subBranch),
+        subBranch: emp.subBranch || emp.department || 'CSE',
+        department: emp.department || emp.subBranch || 'CSE'
+      };
+      if ((normalized.email || '').toLowerCase() === 'jdp.sir@college.edu') {
+        const canonJdp = DEFAULT_EMPLOYEES.find(d => d.email === 'jdp.sir@college.edu');
+        if (canonJdp) return { ...normalized, ...canonJdp };
+      }
+      return normalized;
+    });
 
     // Merge DEFAULT_EMPLOYEES so all engineering branches, ops, admin, and science staff are available
     const existingEmails = new Set(list.map(e => (e.email || '').toLowerCase()));
@@ -933,6 +943,10 @@ export function AuthProvider({ children }) {
       if (!matchedEmployee) {
         matchedEmployee = DEFAULT_EMPLOYEES.find(e => e.email?.toLowerCase() === emailLower);
       }
+      if (!matchedEmployee && ['jdp sir', 'jdp.sir', 'jagadish pujari', 'jagadish.pujari@college.edu', 'jagadeesh.pujari@college.edu', 'dr. jagadeesh d pujari'].includes(emailLower)) {
+        matchedEmployee = registeredEmployees.find(e => e.email?.toLowerCase() === 'jdp.sir@college.edu')
+          || DEFAULT_EMPLOYEES.find(e => e.email?.toLowerCase() === 'jdp.sir@college.edu');
+      }
 
       // If not yet in list, check if created during asset/subscription assignments in localStorage
       if (!matchedEmployee) {
@@ -1034,6 +1048,9 @@ export function AuthProvider({ children }) {
           if (res.ok && res.raw?.token) {
             sessionStorage.setItem('assetorbit_session_token', res.raw.token);
             localStorage.setItem('assetorbit_token', res.raw.token);
+            if (res.raw.user) {
+              setCurrentUser(prev => prev ? { ...prev, ...res.raw.user } : res.raw.user);
+            }
           }
         }).catch(() => {});
 

@@ -28,6 +28,7 @@ const assetSchema = new mongoose.Schema({
   modelNumber: { type: String, trim: true, default: "", maxlength: 120 },
   location: { type: String, trim: true, default: "ISE Department Block Room 204", maxlength: 160 },
   labRoom: { type: String, trim: true, default: "", maxlength: 160 },
+  roomId: { type: String, trim: true, default: "", maxlength: 80 },
   benchNumber: { type: String, trim: true, default: "", maxlength: 120 },
   condition: { 
     type: String, 
@@ -35,7 +36,10 @@ const assetSchema = new mongoose.Schema({
   },
   assignee: { type: String, trim: true, default: "", maxlength: 120 },
   assignedUser: { type: String, trim: true, default: "", maxlength: 120 },
+  assignedTo: { type: String, trim: true, default: "", maxlength: 120 },
+  assignedFacultyId: { type: String, trim: true, default: "", maxlength: 80 },
   employeeEmail: { type: String, trim: true, lowercase: true, default: "", maxlength: 160 },
+  assignedEmail: { type: String, trim: true, lowercase: true, default: "", maxlength: 160 },
   quantity: { type: Number, default: 1, min: 1 },
   workingUnits: { type: Number, default: 1, min: 0 },
   faultyUnits: { type: Number, default: 0, min: 0 },
@@ -80,12 +84,17 @@ assetSchema.pre("validate", function(next) {
   if (this.value && !this.cost) this.cost = this.value;
   if (this.assignedUser && !this.assignee) this.assignee = this.assignedUser;
   if (this.assignee && !this.assignedUser) this.assignedUser = this.assignee;
+  if (this.assignedTo && !this.assignee) this.assignee = this.assignedTo;
+  if (this.assignee && !this.assignedTo) this.assignedTo = this.assignee;
+  if (this.assignedEmail && !this.employeeEmail) this.employeeEmail = this.assignedEmail;
+  if (this.employeeEmail && !this.assignedEmail) this.assignedEmail = this.employeeEmail;
   if (this.warrantyExpiry && !this.warranty) this.warranty = this.warrantyExpiry;
   if (this.warranty && !this.warrantyExpiry) this.warrantyExpiry = this.warranty;
   if (this.serialNumber && !this.serial) this.serial = this.serialNumber;
   if (this.serial && !this.serialNumber) this.serialNumber = this.serial;
+  if (this.labRoom && !this.location) this.location = this.labRoom;
   
-  if (this.status === "Assigned" && !this.assignee?.trim()) {
+  if (this.status === "Assigned" && !this.assignee?.trim() && !this.assignedFacultyId?.trim()) {
     this.assignee = "Assigned Faculty";
   }
   next();

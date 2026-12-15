@@ -17,16 +17,21 @@ import {
   Building2,
   UserPlus,
   UserMinus,
-  Edit3
+  Edit3,
+  DoorOpen
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { useAuth } from '../context/AuthContext';
 import { exportToCsv } from '../data/templates';
+import { api } from '../services/apiClient';
+import { isAssetAssignedToUser } from '../utils/employeeMatching';
 import AssignAssetModal from '../components/assets/AssignAssetModal';
 import EditAssetModal from '../components/assets/EditAssetModal';
+import FacultyAvatar from '../components/common/FacultyAvatar';
+import FacultyProfileModal from '../components/faculty/FacultyProfileModal';
 
 export default function AssetsPage({ onOpenAddAsset, onSelectAsset, onReportIssue }) {
-  const { assets, categories, deleteAsset, updateAsset } = useApp();
+  const { assets, categories, faculty = [], rooms = [], deleteAsset, updateAsset } = useApp();
   const { currentUser } = useAuth();
   const [searchParams, setSearchParams] = useSearchParams();
 
@@ -37,19 +42,23 @@ export default function AssetsPage({ onOpenAddAsset, onSelectAsset, onReportIssu
 
   const [assigningAsset, setAssigningAsset] = useState(null);
   const [editingAsset, setEditingAsset] = useState(null);
+  const [viewingFaculty, setViewingFaculty] = useState(null);
 
   // Read URL query parameters
   const queryDept = searchParams.get('dept') || 'all';
   const queryCategory = searchParams.get('category') || 'all';
   const queryStatus = searchParams.get('status') || 'all';
   const queryType = searchParams.get('type') || 'all';
+  const queryRoom = searchParams.get('room') || 'all';
+  const querySearch = searchParams.get('q') || '';
   const queryAll = searchParams.get('all') === 'true';
 
-  const [searchQuery, setSearchQuery] = useState('');
+  const [searchQuery, setSearchQuery] = useState(querySearch);
   const [selectedCategory, setSelectedCategory] = useState(queryCategory);
   const [selectedDepartment, setSelectedDepartment] = useState(queryDept);
   const [selectedStatus, setSelectedStatus] = useState(queryStatus);
   const [selectedType, setSelectedType] = useState(queryType);
+  const [selectedRoom, setSelectedRoom] = useState(queryRoom);
 
   // Sync state with URL params when they change
   useEffect(() => {
@@ -58,11 +67,14 @@ export default function AssetsPage({ onOpenAddAsset, onSelectAsset, onReportIssu
       setSelectedDepartment('all');
       setSelectedStatus('all');
       setSelectedType('all');
+      setSelectedRoom('all');
     } else {
       if (searchParams.has('dept')) setSelectedDepartment(searchParams.get('dept'));
       if (searchParams.has('category')) setSelectedCategory(searchParams.get('category'));
       if (searchParams.has('status')) setSelectedStatus(searchParams.get('status'));
       if (searchParams.has('type')) setSelectedType(searchParams.get('type'));
+      if (searchParams.has('room')) setSelectedRoom(searchParams.get('room'));
+      if (searchParams.has('q')) setSearchQuery(searchParams.get('q'));
     }
   }, [searchParams, queryAll]);
 
@@ -112,32 +124,12 @@ export default function AssetsPage({ onOpenAddAsset, onSelectAsset, onReportIssu
     return map;
   }, [assets]);
 
-  // Filtered Assets list with strict Department, Category and Employee isolation
+  // Filtered Assets list with strict Department, Category, Room and Employee isolation
   const filteredAssets = useMemo(() => {
     return assets.filter(asset => {
       // If Employee role: strictly restrict to equipment assigned to this employee
       if (isEmployee) {
-        if (asset.status === 'Available' || asset.status === 'Retired' || asset.status === 'Disposed') return false;
-        const empName = (currentUser?.name || '').toLowerCase().trim();
-        const empEmail = (currentUser?.email || '').toLowerCase().trim();
-        const aTo = (asset.assignedTo || asset.assignee || '').toLowerCase().trim();
-        const aUser = (asset.assignedUser || '').toLowerCase().trim();
-        const aEmail = (asset.assignedEmail || asset.employeeEmail || '').toLowerCase().trim();
-        const firstNameEmp = empName.split(' ')[0] || '';
-        const firstNameAssignee = (aTo || aUser).split(' ')[0] || '';
-
-        const matchesEmployee = Boolean(
-          (empEmail && aEmail === empEmail) ||
-          (empName && (
-            aTo === empName ||
-            aUser === empName ||
-            (aTo && aTo !== 'unassigned' && (aTo.includes(empName) || empName.includes(aTo))) ||
-            (aUser && aUser !== 'unassigned' && (aUser.includes(empName) || empName.includes(aUser))) ||
-            (firstNameEmp.length > 2 && firstNameEmp === firstNameAssignee)
-          ))
-        );
-
-        if (!matchesEmployee) return false;
+        if (!isAssetAssignedToUser(asset, currentUser)) return false;
 
         // For Employee view: search filter over their assigned devices
         const q = searchQuery.toLowerCase().trim();
@@ -152,15 +144,18 @@ export default function AssetsPage({ onOpenAddAsset, onSelectAsset, onReportIssu
         return matchesSearch;
       }
 
-      // 1. Search query
+      // 1. Search query (asset name, asset ID, category, room, assigned faculty)
       const q = searchQuery.toLowerCase().trim();
       const matchesSearch = !q || (
         (asset.name && asset.name.toLowerCase().includes(q)) ||
         (asset.id && asset.id.toLowerCase().includes(q)) ||
+        (asset.tag && asset.tag.toLowerCase().includes(q)) ||
         (asset.serialNumber && asset.serialNumber.toLowerCase().includes(q)) ||
         (asset.assignedTo && asset.assignedTo.toLowerCase().includes(q)) ||
         (asset.assignedUser && asset.assignedUser.toLowerCase().includes(q)) ||
+        (asset.assignedFacultyId && asset.assignedFacultyId.toLowerCase().includes(q)) ||
         (asset.labRoom && asset.labRoom.toLowerCase().includes(q)) ||
+        (asset.location && asset.location.toLowerCase().includes(q)) ||
         (asset.subBranch && asset.subBranch.toLowerCase().includes(q)) ||
         (asset.category && asset.category.toLowerCase().includes(q))
       );
@@ -196,9 +191,17 @@ export default function AssetsPage({ onOpenAddAsset, onSelectAsset, onReportIssu
       const matchesType = selectedType === 'all' || 
         (asset.name || '').toLowerCase().includes(selectedType.toLowerCase());
 
-      return matchesSearch && matchesCategory && matchesDept && matchesStatus && matchesType;
+      // 6. Room match (case-insensitive normalized room/location match)
+      let matchesRoom = true;
+      if (selectedRoom !== 'all') {
+        const targetRoom = selectedRoom.trim().replace(/\s+/g, ' ').toLowerCase();
+        const assetRoom = (asset.labRoom || asset.roomName || asset.location || '').trim().replace(/\s+/g, ' ').toLowerCase();
+        matchesRoom = assetRoom === targetRoom || (asset.roomId && asset.roomId.toLowerCase() === targetRoom);
+      }
+
+      return matchesSearch && matchesCategory && matchesDept && matchesStatus && matchesType && matchesRoom;
     });
-  }, [assets, searchQuery, selectedCategory, selectedDepartment, selectedStatus, selectedType, isEmployee, currentUser]);
+  }, [assets, searchQuery, selectedCategory, selectedDepartment, selectedStatus, selectedType, selectedRoom, isEmployee, currentUser]);
 
   const handleExportCsv = () => {
     const headers = ['id', 'name', 'serialNumber', 'category', 'subBranch', 'cost', 'status', 'assignedTo', 'purchaseDate'];
@@ -220,9 +223,12 @@ export default function AssetsPage({ onOpenAddAsset, onSelectAsset, onReportIssu
     if (window.confirm(`Unassign ${asset.name} from ${asset.assignedTo || 'current employee'} and return to Available Pool?`)) {
       updateAsset(asset.id, {
         status: 'Available',
+        assignedFacultyId: '',
         assignedTo: '',
         assignedUser: 'Unassigned',
+        assignee: '',
         assignedEmail: '',
+        employeeEmail: '',
         statusChangeNote: `Unassigned and returned to available pool by ${currentUser?.name || 'Administrator'}`
       }, currentUser?.name || 'Administrator');
       api.post(`/assets/${asset.id}/unassign`).catch(() => {});
@@ -265,10 +271,34 @@ export default function AssetsPage({ onOpenAddAsset, onSelectAsset, onReportIssu
     setSelectedDepartment('all');
     setSelectedStatus('all');
     setSelectedType('all');
+    setSelectedRoom('all');
     setSearchParams({ all: 'true' });
   };
 
-  const hasActiveFilters = searchQuery || selectedCategory !== 'all' || selectedDepartment !== 'all' || selectedStatus !== 'all' || selectedType !== 'all';
+  const handleOpenFacultyForAsset = (asset) => {
+    const matched = faculty.find(
+      f =>
+        (asset.assignedFacultyId && f.facultyId === asset.assignedFacultyId) ||
+        (asset.assignedEmail && f.email && f.email.toLowerCase() === asset.assignedEmail.toLowerCase()) ||
+        (asset.assignedTo && f.fullName?.toLowerCase() === asset.assignedTo.toLowerCase()) ||
+        (asset.assignedTo && Array.isArray(f.aliases) && f.aliases.some(al => al.toLowerCase() === asset.assignedTo.toLowerCase()))
+    );
+    if (matched) {
+      setViewingFaculty(matched);
+    } else if (asset.assignedTo || asset.assignedUser) {
+      setViewingFaculty({
+        facultyId: asset.assignedFacultyId || 'STAFF',
+        fullName: asset.assignedTo || asset.assignedUser,
+        department: asset.subBranch || asset.category || '',
+        designation: '',
+        email: asset.assignedEmail || asset.employeeEmail || '',
+        photoUrl: '',
+        isActive: true
+      });
+    }
+  };
+
+  const hasActiveFilters = searchQuery || selectedCategory !== 'all' || selectedDepartment !== 'all' || selectedStatus !== 'all' || selectedType !== 'all' || selectedRoom !== 'all';
 
   return (
     <div className="space-y-6 max-w-7xl mx-auto">
@@ -335,7 +365,7 @@ export default function AssetsPage({ onOpenAddAsset, onSelectAsset, onReportIssu
             type="text"
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
-            placeholder="Search assets, serial number, tag, room..."
+            placeholder="Search assets, ID, category, room, assigned faculty..."
             className="w-full pl-10 pr-4 py-2.5 rounded-2xl bg-white dark:bg-[#0f1424] border border-slate-200/80 dark:border-slate-800 text-xs text-slate-900 dark:text-white placeholder-slate-400 focus:outline-none focus:border-[#234937] shadow-sm"
           />
         </div>
@@ -509,10 +539,97 @@ export default function AssetsPage({ onOpenAddAsset, onSelectAsset, onReportIssu
         </div>
       )}
 
+      {/* 3B. ROOM-WISE ASSET FILTER CARDS (Dynamic from actual database records) */}
+      {!isEmployee && (
+        <div className="bg-white rounded-3xl border border-[#E5EAE5] p-4 sm:p-5 shadow-2xs space-y-3">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+            <div className="flex items-center space-x-2">
+              <div className="w-8 h-8 rounded-xl bg-[#E6EFE8] text-[#315F50] flex items-center justify-center">
+                <DoorOpen className="w-4 h-4" />
+              </div>
+              <div>
+                <h3 className="text-xs font-extrabold text-[#172D27]">
+                  Room-Wise Asset Filtering
+                </h3>
+                <p className="text-[11px] text-[#718078]">
+                  Click any room to filter inventory. Counts calculate live from database records.
+                </p>
+              </div>
+            </div>
+            {selectedRoom !== 'all' && (
+              <button
+                type="button"
+                onClick={() => setSelectedRoom('all')}
+                className="text-xs font-bold text-[#315F50] hover:underline self-start sm:self-center cursor-pointer"
+              >
+                Show All Rooms &rarr;
+              </button>
+            )}
+          </div>
+
+          <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-2.5">
+            {/* All Rooms Option */}
+            <button
+              type="button"
+              onClick={() => setSelectedRoom('all')}
+              className={`p-3 rounded-2xl border text-left transition-all cursor-pointer flex flex-col justify-between ${
+                selectedRoom === 'all'
+                  ? 'bg-[#315F50] text-white border-[#315F50] shadow-sm ring-2 ring-[#315F50]/25'
+                  : 'bg-[#F7F9F6] text-[#172D27] border-[#E5EAE5] hover:border-[#315F50]'
+              }`}
+            >
+              <span className="text-xs font-extrabold block truncate">All Rooms</span>
+              <span
+                className={`text-[11px] font-bold mt-1 block ${
+                  selectedRoom === 'all' ? 'text-[#d8eee1]' : 'text-[#315F50]'
+                }`}
+              >
+                {assets.length} Asset{assets.length !== 1 ? 's' : ''}
+              </span>
+            </button>
+
+            {/* Dynamic Room Cards */}
+            {rooms.map(room => {
+              const isSelected = selectedRoom.toLowerCase() === room.name.toLowerCase();
+              return (
+                <button
+                  key={room.id || room.name}
+                  type="button"
+                  onClick={() => setSelectedRoom(isSelected ? 'all' : room.name)}
+                  className={`p-3 rounded-2xl border text-left transition-all cursor-pointer flex flex-col justify-between ${
+                    isSelected
+                      ? 'bg-[#315F50] text-white border-[#315F50] shadow-sm ring-2 ring-[#315F50]/25'
+                      : 'bg-[#F7F9F6] text-[#172D27] border-[#E5EAE5] hover:border-[#315F50]'
+                  }`}
+                  title={`${room.name} — ${room.assetCount} Assets`}
+                >
+                  <span className="text-xs font-extrabold block truncate">{room.name}</span>
+                  <span
+                    className={`text-[11px] font-bold mt-1 block ${
+                      isSelected ? 'text-[#d8eee1]' : 'text-[#315F50]'
+                    }`}
+                  >
+                    {room.assetCount} Asset{room.assetCount !== 1 ? 's' : ''}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
       {/* Active Filter Badges Bar */}
       {hasActiveFilters && (
         <div className="flex flex-wrap items-center gap-2 text-xs pt-1">
           <span className="text-[#718078] font-medium">Active filters:</span>
+          {selectedRoom !== 'all' && (
+            <span className="px-2.5 py-1 rounded-xl bg-[#E6EFE8] text-[#315F50] font-bold flex items-center space-x-1 border border-[#A9C7B5]/40 shadow-xs">
+              <span>Room: {selectedRoom}</span>
+              <button onClick={() => setSelectedRoom('all')}>
+                <X className="w-3 h-3 ml-1 hover:text-rose-500" />
+              </button>
+            </span>
+          )}
           {selectedDepartment !== 'all' && (
             <span className="px-2.5 py-1 rounded-xl bg-[#E6EFE8] text-[#315F50] font-bold flex items-center space-x-1 border border-[#A9C7B5]/40 shadow-xs">
               <span>Department: {selectedDepartment}</span>
@@ -587,12 +704,16 @@ export default function AssetsPage({ onOpenAddAsset, onSelectAsset, onReportIssu
             </div>
             <div>
               <p className="text-sm font-bold text-[#172D27]">
-                {selectedDepartment !== 'all'
+                {selectedRoom !== 'all'
+                  ? `No assets found in ${selectedRoom}`
+                  : selectedDepartment !== 'all'
                   ? `No assets found in ${selectedDepartment}`
                   : 'No assets found'}
               </p>
               <p className="text-xs text-[#718078] mt-1 max-w-sm">
-                {selectedDepartment !== 'all'
+                {selectedRoom !== 'all'
+                  ? `Room "${selectedRoom}" currently has 0 matching assets. Select "All Rooms" or add/move an asset to this room.`
+                  : selectedDepartment !== 'all'
                   ? `No equipment registered for ${selectedDepartment} yet. When college admin adds assets for this department, they will appear here.`
                   : 'No registered equipment in your inventory yet. You can add new equipment anytime by clicking "+ Add asset".'}
               </p>
@@ -600,11 +721,19 @@ export default function AssetsPage({ onOpenAddAsset, onSelectAsset, onReportIssu
 
             {(currentUser.role === 'Admin' || currentUser.role === 'IT Manager') && (
               <button
-                onClick={() => onOpenAddAsset(selectedDepartment !== 'all' ? { dept: selectedDepartment, name: `${selectedDepartment} Lab` } : null)}
+                onClick={() =>
+                  onOpenAddAsset(
+                    selectedRoom !== 'all'
+                      ? { dept: selectedDepartment !== 'all' ? selectedDepartment : 'ISE', name: selectedRoom }
+                      : selectedDepartment !== 'all'
+                      ? { dept: selectedDepartment, name: `${selectedDepartment} Lab` }
+                      : null
+                  )
+                }
                 className="mt-2 px-4 py-2 rounded-xl text-xs font-bold bg-[#315F50] hover:bg-[#244B3E] text-white transition-all shadow-xs flex items-center space-x-1.5"
               >
                 <Plus className="w-3.5 h-3.5" />
-                <span>Add asset {selectedDepartment !== 'all' ? `for ${selectedDepartment}` : ''}</span>
+                <span>Add asset {selectedRoom !== 'all' ? `to ${selectedRoom}` : selectedDepartment !== 'all' ? `for ${selectedDepartment}` : ''}</span>
               </button>
             )}
           </div>
@@ -679,11 +808,29 @@ export default function AssetsPage({ onOpenAddAsset, onSelectAsset, onReportIssu
                       }`}>
                         {asset.status === 'Available' || asset.status === 'Unassigned' ? 'Available' : asset.status}
                       </span>
-                      {asset.status === 'Assigned' && (asset.assignedTo || asset.assignedUser) && (
-                        <span className="block text-[10px] text-[#718078] mt-0.5 font-medium truncate max-w-[120px]" title={asset.assignedTo || asset.assignedUser}>
-                          👤 {asset.assignedTo || asset.assignedUser}
-                        </span>
-                      )}
+                      {asset.status === 'Assigned' && (asset.assignedTo || asset.assignedUser) && (() => {
+                        const facMatch = faculty.find(
+                          f =>
+                            (asset.assignedFacultyId && f.facultyId === asset.assignedFacultyId) ||
+                            (asset.assignedTo && f.fullName?.toLowerCase() === asset.assignedTo.toLowerCase()) ||
+                            (asset.assignedTo && Array.isArray(f.aliases) && f.aliases.some(al => al.toLowerCase() === asset.assignedTo.toLowerCase()))
+                        );
+                        return (
+                          <button
+                            type="button"
+                            onClick={() => handleOpenFacultyForAsset(asset)}
+                            className="mt-1 flex items-center space-x-1.5 text-[10px] text-[#315F50] hover:underline font-bold max-w-[160px] cursor-pointer text-left"
+                            title={`View ${facMatch?.fullName || asset.assignedTo || asset.assignedUser}'s profile & photo`}
+                          >
+                            <FacultyAvatar
+                              photoUrl={facMatch?.photoUrl || ''}
+                              name={facMatch?.fullName || asset.assignedTo || asset.assignedUser}
+                              size="xs"
+                            />
+                            <span className="truncate">{facMatch?.fullName || asset.assignedTo || asset.assignedUser}</span>
+                          </button>
+                        );
+                      })()}
                       {(asset.status === 'Available' || asset.status === 'Unassigned') && !asset.assignedTo && (
                         <span className="block text-[9px] text-emerald-600 font-bold mt-0.5">
                           • Ready to assign
@@ -788,6 +935,13 @@ export default function AssetsPage({ onOpenAddAsset, onSelectAsset, onReportIssu
           asset={editingAsset}
         />
       )}
+
+      {/* Faculty Profile Modal (when clicking assigned faculty name/photo) */}
+      <FacultyProfileModal
+        isOpen={!!viewingFaculty}
+        onClose={() => setViewingFaculty(null)}
+        faculty={viewingFaculty}
+      />
     </div>
   );
 }

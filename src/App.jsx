@@ -24,6 +24,7 @@ import AuditPage from './pages/AuditPage';
 import VendorsPage from './pages/VendorsPage';
 import SettingsPage from './pages/SettingsPage';
 import DepreciationPage from './pages/DepreciationPage';
+import FacultyPage from './pages/FacultyPage';
 
 // Global Modals
 import AddAssetModal from './components/assets/AddAssetModal';
@@ -165,6 +166,10 @@ export default function App() {
                       onReportIssue={handleReportIssue}
                     />
                   }
+                />
+                <Route
+                  path="/faculty"
+                  element={<FacultyPage />}
                 />
                 <Route
                   path="/subscriptions"

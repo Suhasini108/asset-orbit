@@ -1,7 +1,8 @@
 import React, { useState } from 'react';
-import { X, Repeat, Laptop, Calendar, Check, AlertCircle } from 'lucide-react';
+import { X, Repeat } from 'lucide-react';
 import { useApp } from '../../context/AppContext';
 import { useAuth } from '../../context/AuthContext';
+import FacultySearchSelect from '../common/FacultySearchSelect';
 
 export default function LoanerPoolModal({ isOpen, onClose, ticket = null }) {
   const { assets, issueLoaner } = useApp();
@@ -13,7 +14,8 @@ export default function LoanerPoolModal({ isOpen, onClose, ticket = null }) {
   );
 
   const [selectedLoanerId, setSelectedLoanerId] = useState(availableLoaners[0]?.id || '');
-  const [borrowerName, setBorrowerName] = useState(ticket?.reporterName || 'Prof. Rajesh Kumar (CSE)');
+  const [selectedBorrower, setSelectedBorrower] = useState(null);
+  const [borrowerName, setBorrowerName] = useState(ticket?.reporterName || '');
   const [returnDate, setReturnDate] = useState(() => {
     return new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
   });
@@ -97,13 +99,17 @@ export default function LoanerPoolModal({ isOpen, onClose, ticket = null }) {
 
           <div>
             <label className="block font-bold text-slate-700 dark:text-slate-300 mb-1">
-              Borrower Name &amp; Department *
+              Assign Standby Loaner to Faculty *
             </label>
-            <input
-              type="text"
-              value={borrowerName}
-              onChange={(e) => setBorrowerName(e.target.value)}
-              className="w-full px-3.5 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-white"
+            <FacultySearchSelect
+              valueId={selectedBorrower?.facultyId || ''}
+              valueName={borrowerName}
+              onChange={(fac) => {
+                setSelectedBorrower(fac);
+                setBorrowerName(fac ? fac.fullName : '');
+              }}
+              includeUnassigned={false}
+              placeholder="Search faculty member for loaner..."
             />
           </div>
 

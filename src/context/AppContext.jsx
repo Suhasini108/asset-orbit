@@ -171,6 +171,12 @@ export function AppProvider({ children }) {
     ];
   });
 
+  // Faculty & Managed Rooms state (fetched and synchronized via backend APIs)
+  const [faculty, setFaculty] = useState([]);
+  const [facultyLoading, setFacultyLoading] = useState(true);
+  const [managedRooms, setManagedRooms] = useState([]);
+  const [storageStatus, setStorageStatus] = useState(null);
+
   // Real-time Cross-Window & Cross-Tab Sync helper
   const broadcastSync = (type, payload) => {
     try {
@@ -196,6 +202,10 @@ export function AppProvider({ children }) {
             setSubscriptions(payload);
           } else if (type === 'SYNC_TICKETS' && Array.isArray(payload)) {
             setTickets(payload);
+          } else if (type === 'SYNC_FACULTY' && Array.isArray(payload)) {
+            setFaculty(payload);
+          } else if (type === 'SYNC_ROOMS' && Array.isArray(payload)) {
+            setManagedRooms(payload);
           }
         };
       }
@@ -273,17 +283,188 @@ export function AppProvider({ children }) {
         if (Array.isArray(res.raw.tickets)) {
           setTickets(res.raw.tickets);
         }
+        if (Array.isArray(res.raw.faculty)) {
+          setFaculty(res.raw.faculty);
+          setFacultyLoading(false);
+        }
+        if (Array.isArray(res.raw.rooms)) {
+          setManagedRooms(res.raw.rooms);
+        }
         if (res.raw.lastModified) {
           lastSyncTimeRef.current = res.raw.lastModified;
         }
       }
-    }).catch(() => {});
+    }).catch(() => {
+      setFacultyLoading(false);
+    });
   };
+
+  // Explicit REST API helpers for Faculty, Photos & Rooms
+  const refreshStorageStatus = async () => {
+    const res = await api.get('/health');
+    if (res.ok && res.raw) {
+      setStorageStatus({
+        databaseConfigured: Boolean(res.raw.databaseConfigured),
+        databaseConnected: res.raw.database === 'connected',
+        imageStorage: res.raw.imageStorage || { configured: false, provider: null }
+      });
+    }
+    return res;
+  };
+
+  const refreshFaculty = async () => {
+    setFacultyLoading(true);
+    const res = await api.get('/faculty');
+    if (res.ok && Array.isArray(res.data)) {
+      setFaculty(res.data);
+      broadcastSync('SYNC_FACULTY', res.data);
+    }
+    setFacultyLoading(false);
+    return res;
+  };
+
+  const createFaculty = async (facultyData) => {
+    const res = await api.post('/faculty', facultyData);
+    if (res.ok && res.data) {
+      setFaculty(prev => {
+        const next = [res.data, ...prev.filter(f => f.facultyId !== res.data.facultyId)];
+        broadcastSync('SYNC_FACULTY', next);
+        return next;
+      });
+      await refreshFaculty();
+    }
+    return res;
+  };
+
+  const updateFaculty = async (id, updates) => {
+    const res = await api.put(`/faculty/${encodeURIComponent(id)}`, updates);
+    if (res.ok && res.data) {
+      setFaculty(prev => {
+        const next = prev.map(f => (f.facultyId === id || f.id === id ? { ...f, ...res.data } : f));
+        broadcastSync('SYNC_FACULTY', next);
+        return next;
+      });
+      syncWithServer(true);
+    }
+    return res;
+  };
+
+  const toggleFacultyStatus = async (id, isActive) => {
+    const res = await api.patch(`/faculty/${encodeURIComponent(id)}/status`, { isActive });
+    if (res.ok && res.data) {
+      setFaculty(prev => {
+        const next = prev.map(f => (f.facultyId === id || f.id === id ? { ...f, ...res.data } : f));
+        broadcastSync('SYNC_FACULTY', next);
+        return next;
+      });
+    }
+    return res;
+  };
+
+  const uploadFacultyPhoto = async (id, { dataUrl, fileName, mimeType }) => {
+    const res = await api.post(
+      `/faculty/${encodeURIComponent(id)}/photo`,
+      { dataUrl, fileName, mimeType },
+      { timeoutMs: 30000 }
+    );
+    if (res.ok && res.data) {
+      setFaculty(prev => {
+        const next = prev.map(f => (f.facultyId === id || f.id === id ? { ...f, ...res.data } : f));
+        broadcastSync('SYNC_FACULTY', next);
+        return next;
+      });
+    }
+    return res;
+  };
+
+  const removeFacultyPhoto = async (id) => {
+    const res = await api.delete(`/faculty/${encodeURIComponent(id)}/photo`);
+    if (res.ok && res.data) {
+      setFaculty(prev => {
+        const next = prev.map(f => (f.facultyId === id || f.id === id ? { ...f, ...res.data } : f));
+        broadcastSync('SYNC_FACULTY', next);
+        return next;
+      });
+    }
+    return res;
+  };
+
+  const refreshRooms = async () => {
+    const res = await api.get('/rooms');
+    if (res.ok && Array.isArray(res.data)) {
+      setManagedRooms(res.data);
+      broadcastSync('SYNC_ROOMS', res.data);
+    }
+    return res;
+  };
+
+  const createRoom = async (roomData) => {
+    const res = await api.post('/rooms', roomData);
+    if (res.ok && res.data) {
+      await refreshRooms();
+    }
+    return res;
+  };
+
+  const updateRoom = async (id, updates) => {
+    const res = await api.put(`/rooms/${encodeURIComponent(id)}`, updates);
+    if (res.ok) {
+      await refreshRooms();
+      syncWithServer(true);
+    }
+    return res;
+  };
+
+  const deleteRoom = async (id) => {
+    const res = await api.delete(`/rooms/${encodeURIComponent(id)}`);
+    if (res.ok) {
+      await refreshRooms();
+      syncWithServer(true);
+    }
+    return res;
+  };
+
+  // Dynamic rooms with real-time asset counts calculated directly from actual asset records
+  const rooms = useMemo(() => {
+    const roomMap = new Map();
+    for (const r of managedRooms || []) {
+      const key = (r.name || '').trim().replace(/\s+/g, ' ').toLowerCase();
+      if (!key) continue;
+      roomMap.set(key, {
+        ...r,
+        id: r.roomId || r.id,
+        assetCount: 0
+      });
+    }
+    for (const asset of assets || []) {
+      const rawRoom = (asset.labRoom || asset.roomName || asset.location || '').trim().replace(/\s+/g, ' ');
+      if (!rawRoom) continue;
+      const key = rawRoom.toLowerCase();
+      if (!roomMap.has(key)) {
+        roomMap.set(key, {
+          id: asset.roomId || `ROOM-${key.replace(/[^a-z0-9]+/g, '-').toUpperCase()}`,
+          roomId: asset.roomId || '',
+          name: rawRoom,
+          normalizedName: key,
+          building: '',
+          department: asset.subBranch || asset.department || '',
+          capacity: null,
+          isActive: true,
+          derivedFromAssets: true,
+          assetCount: 0
+        });
+      }
+      roomMap.get(key).assetCount += 1;
+    }
+    return Array.from(roomMap.values()).sort((a, b) => a.name.localeCompare(b.name));
+  }, [managedRooms, assets]);
 
   // Continuous background synchronization across all connected laptops
   useEffect(() => {
     // 1. Initial immediate sync on mount
     syncWithServer(true);
+    refreshFaculty().catch(() => {});
+    refreshStorageStatus().catch(() => {});
 
     // 2. High-frequency polling every 2.5 seconds
     const interval = setInterval(() => {
@@ -1426,7 +1607,23 @@ export function AppProvider({ children }) {
       backupLogs,
       resetToSampleData,
       clearAllData,
-      kpis
+      kpis,
+      faculty,
+      facultyLoading,
+      refreshFaculty,
+      createFaculty,
+      updateFaculty,
+      toggleFacultyStatus,
+      uploadFacultyPhoto,
+      removeFacultyPhoto,
+      rooms,
+      managedRooms,
+      refreshRooms,
+      createRoom,
+      updateRoom,
+      deleteRoom,
+      storageStatus,
+      refreshStorageStatus
     }}>
       {children}
     </AppContext.Provider>

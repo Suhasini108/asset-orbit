@@ -17,15 +17,18 @@ import {
   CheckCircle2,
   Building2,
   Mail,
-  Shield
+  Shield,
+  Users
 } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
 import { useApp } from '../../context/AppContext';
 import HealthSupportModal from '../common/HealthSupportModal';
+import FacultyAvatar from '../common/FacultyAvatar';
+import { isAssetAssignedToUser } from '../../utils/employeeMatching';
 
 export default function Sidebar({ mobileOpen = false, onCloseMobile = () => {} }) {
   const { currentUser, logout } = useAuth();
-  const { assets, subscriptions, tickets, notifications } = useApp();
+  const { assets, subscriptions, tickets, notifications, faculty = [] } = useApp();
   const navigate = useNavigate();
   const location = useLocation();
 
@@ -53,21 +56,16 @@ export default function Sidebar({ mobileOpen = false, onCloseMobile = () => {} }
   const empEmail = (currentUser.email || '').toLowerCase().trim();
   const empDept = (currentUser.department || '').toLowerCase().trim();
 
-  const assignedAssetsList = (assets || []).filter(a => {
-    const aTo = (a.assignedTo || '').toLowerCase().trim();
-    const aUser = (a.assignedUser || '').toLowerCase().trim();
-    const aEmail = (a.assignedEmail || '').toLowerCase().trim();
+  const matchedFacultyProfile = faculty.find(
+    f =>
+      (currentUser.facultyId && f.facultyId === currentUser.facultyId) ||
+      (empEmail && f.email && f.email.toLowerCase() === empEmail) ||
+      (empName && f.fullName?.toLowerCase() === empName)
+  );
+  const resolvedPhotoUrl = matchedFacultyProfile?.photoUrl || currentUser.photoUrl || '';
+  const resolvedTitle = matchedFacultyProfile?.designation || currentUser.title || currentUser.role;
 
-    return Boolean(
-      (empEmail && aEmail === empEmail) ||
-      (empName && (
-        aTo === empName ||
-        aUser === empName ||
-        (aTo && aTo !== 'unassigned' && (aTo.includes(empName) || empName.includes(aTo))) ||
-        (aUser && aUser !== 'unassigned' && (aUser.includes(empName) || empName.includes(aUser)))
-      ))
-    );
-  });
+  const assignedAssetsList = (assets || []).filter(a => isAssetAssignedToUser(a, currentUser));
   const assignedAssetsCount = assignedAssetsList.length;
 
   const assignedSubsList = (subscriptions || []).filter(
@@ -88,15 +86,17 @@ export default function Sidebar({ mobileOpen = false, onCloseMobile = () => {} }
     t => t.status === 'Pending Admin Approval'
   ).length;
 
-  // Role-Specific Navigation Menu strictly matching User Prompt 10
+  // Role-Specific Navigation Menu
   const navItems = isEmployee ? [
     { label: 'My Dashboard', path: '/', icon: Home },
     { label: 'My Assets', path: '/assets', icon: Laptop, badge: assignedAssetsCount },
     { label: 'My Subscriptions', path: '/subscriptions', icon: Crown },
-    { label: 'My Requests', path: '/tickets', icon: ShieldCheck, badge: myTicketsCount }
+    { label: 'My Requests', path: '/tickets', icon: ShieldCheck, badge: myTicketsCount },
+    { label: 'Faculty Directory', path: '/faculty', icon: Users, badge: faculty.length }
   ] : [
     { label: 'Dashboard', path: '/', icon: Home },
     { label: 'Assets & Equipment', path: '/assets', icon: Laptop, badge: assets.length },
+    { label: 'Faculty', path: '/faculty', icon: Users, badge: faculty.length },
     { label: 'Subscriptions', path: '/subscriptions', icon: Crown, badge: subscriptions.length },
     { label: 'Renewals', path: '/renewals', icon: Calendar },
     { label: 'Reports', path: '/reports', icon: BarChart3 },
@@ -258,15 +258,18 @@ export default function Sidebar({ mobileOpen = false, onCloseMobile = () => {} }
             className="flex items-center space-x-2 min-w-0 cursor-pointer hover:opacity-90"
             title="Click to view profile"
           >
-            <div className="w-7 h-7 rounded-full bg-[#3b6d54] text-white font-bold flex items-center justify-center text-[10px] flex-shrink-0">
-              {currentUser.avatar || currentUser.name.charAt(0)}
-            </div>
+            <FacultyAvatar
+              photoUrl={resolvedPhotoUrl}
+              name={currentUser.name}
+              size="sm"
+              className="border-white/30"
+            />
             <div className="min-w-0">
               <span className="text-xs font-bold text-white truncate block max-w-[100px]">
                 {currentUser.name}
               </span>
               <span className="text-[10px] text-[#a2d2b8] block truncate">
-                {currentUser.role}
+                {resolvedTitle}
               </span>
             </div>
           </div>
@@ -317,15 +320,18 @@ export default function Sidebar({ mobileOpen = false, onCloseMobile = () => {} }
             {/* Header */}
             <div className="px-6 py-5 bg-gradient-to-r from-[#244B3E] to-[#315F50] text-white flex items-center justify-between">
               <div className="flex items-center space-x-3">
-                <div className="w-10 h-10 rounded-2xl bg-white/15 backdrop-blur-md flex items-center justify-center font-black text-white text-base">
-                  {currentUser.avatar || currentUser.name.charAt(0)}
-                </div>
+                <FacultyAvatar
+                  photoUrl={resolvedPhotoUrl}
+                  name={currentUser.name}
+                  size="lg"
+                  className="border-2 border-white/40 shadow-md"
+                />
                 <div>
                   <h3 className="text-sm font-extrabold text-white">
                     {currentUser.name}
                   </h3>
                   <p className="text-xs text-[#d8eee1]">
-                    {currentUser.title || currentUser.role}
+                    {resolvedTitle}
                   </p>
                 </div>
               </div>

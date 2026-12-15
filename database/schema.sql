@@ -42,6 +42,36 @@ CREATE TABLE IF NOT EXISTS college_labs (
     created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
 );
 
+-- 2B. Faculty Directory
+CREATE TABLE IF NOT EXISTS faculty (
+    id VARCHAR(64) PRIMARY KEY,
+    faculty_id VARCHAR(64) UNIQUE NOT NULL,
+    full_name VARCHAR(255) NOT NULL,
+    normalized_name VARCHAR(255) UNIQUE NOT NULL,
+    department VARCHAR(120) DEFAULT '',
+    designation VARCHAR(140) DEFAULT '',
+    email VARCHAR(255) DEFAULT '',
+    photo_url TEXT DEFAULT '',
+    photo_public_id VARCHAR(255) DEFAULT '',
+    is_active BOOLEAN DEFAULT TRUE,
+    created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
+);
+
+-- 2C. Rooms & Locations Directory
+CREATE TABLE IF NOT EXISTS rooms (
+    id VARCHAR(64) PRIMARY KEY,
+    room_id VARCHAR(64) UNIQUE NOT NULL,
+    name VARCHAR(160) NOT NULL,
+    normalized_name VARCHAR(160) UNIQUE NOT NULL,
+    building VARCHAR(120) DEFAULT '',
+    department VARCHAR(120) DEFAULT '',
+    capacity INT,
+    is_active BOOLEAN DEFAULT TRUE,
+    created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
+);
+
 -- 3. Vendors Directory
 CREATE TABLE IF NOT EXISTS vendors (
     id VARCHAR(36) PRIMARY KEY,
@@ -78,6 +108,7 @@ CREATE TABLE IF NOT EXISTS assets (
     category VARCHAR(100) NOT NULL,
     sub_branch VARCHAR(100) NOT NULL,
     lab_room VARCHAR(150),
+    room_id VARCHAR(64) REFERENCES rooms(id) ON DELETE SET NULL,
     bench_number VARCHAR(100),
     vendor_id VARCHAR(36) REFERENCES vendors(id) ON DELETE SET NULL,
     purchase_date DATE NOT NULL,
@@ -88,6 +119,7 @@ CREATE TABLE IF NOT EXISTS assets (
     location VARCHAR(255) NOT NULL,
     status VARCHAR(50) NOT NULL DEFAULT 'Available' 
         CHECK (status IN ('Available', 'Assigned', 'In Repair', 'Lost', 'Stolen', 'Retired', 'E-Waste')),
+    assigned_faculty_id VARCHAR(64) REFERENCES faculty(id) ON DELETE SET NULL,
     assigned_user_id VARCHAR(36) REFERENCES users(id) ON DELETE SET NULL,
     assigned_user_label VARCHAR(255),
     health_score INT DEFAULT 100 CHECK (health_score BETWEEN 0 AND 100),
@@ -266,6 +298,10 @@ CREATE TABLE IF NOT EXISTS system_activity_logs (
 CREATE INDEX IF NOT EXISTS idx_assets_category_subbranch ON assets(category, sub_branch);
 CREATE INDEX IF NOT EXISTS idx_assets_status ON assets(status);
 CREATE INDEX IF NOT EXISTS idx_assets_lab ON assets(lab_room);
+CREATE INDEX IF NOT EXISTS idx_assets_room ON assets(room_id);
+CREATE INDEX IF NOT EXISTS idx_assets_faculty ON assets(assigned_faculty_id);
+CREATE INDEX IF NOT EXISTS idx_faculty_full_name ON faculty(normalized_name);
+CREATE INDEX IF NOT EXISTS idx_rooms_name ON rooms(normalized_name);
 CREATE INDEX IF NOT EXISTS idx_tickets_status ON tickets(status);
 CREATE INDEX IF NOT EXISTS idx_tickets_priority ON tickets(priority);
 CREATE INDEX IF NOT EXISTS idx_subscriptions_renewal ON subscriptions(renewal_date);
